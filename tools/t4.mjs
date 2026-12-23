@@ -1,0 +1,13 @@
+import { connect, sleep } from './cdp.mjs';
+import path from 'node:path';
+const c = await connect(); await sleep(800);
+const dir = path.join(process.cwd(), 'tools');
+await c.eval(`__mdit.setFolder(${JSON.stringify(dir)})`); await sleep(800);
+await c.eval(`__mdit.setSidebar(true,'files')`);
+console.log(await c.eval(`document.getElementById('files').innerText`));
+await c.eval(`[...document.querySelectorAll('#files .row.dir')][0].click()`); await sleep(500);
+await c.eval(`[...document.querySelectorAll('#files .row.file')].find(r=>r.textContent==='pic.png'||r.textContent==='sample.md').click()`); await sleep(800);
+console.log(await c.eval(`JSON.stringify(__mdit.S.tabs.map(t=>t.path))`), 'tabsbar hidden', await c.eval(`document.getElementById('tabs').hidden`));
+await c.shot('t_tabs.png');
+await c.eval(`__mdit.setSidebar(true,'outline')`); await sleep(500); await c.shot('t_outline.png');
+c.close();

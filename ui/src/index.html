@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>mdit</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <div id="side-head">
+      <button id="side-files" class="seg on">Files</button><button id="side-outline" class="seg">Outline</button>
+    </div>
+    <div id="files"></div>
+    <div id="outline" hidden></div>
+  </aside>
+  <main id="main">
+    <div id="tabs" hidden></div>
+    <div id="editor"></div>
+    <div id="status"><span id="st-path"></span><span id="st-right"></span></div>
+  </main>
+</div>
+<div id="modal" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>

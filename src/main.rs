@@ -1,0 +1,192 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod host;
+mod single;
+mod store;
+
+use std::sync::{Arc, Mutex};
+use tao::{
+    dpi::LogicalSize,
+    event::{Event, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+    window::WindowBuilder,
+};
+use wry::{DragDropEvent, WebContext, WebViewBuilder};
+
+pub enum UserEvent {
+    /// JS expression to evaluate in the page.
+    Eval(String),
+    OpenPaths(Vec<String>),
+    SetTitle(String),
+    Show,
+    /// JS has flushed its state; really exit.
+    ExitNow,
+}
+
+pub type Proxy = EventLoopProxy<UserEvent>;
+
+const INDEX_HTML: &[u8] = include_bytes!("../ui/dist/index.html");
+const APP_JS: &[u8] = include_bytes!("../ui/dist/app.js");
+const APP_CSS: &[u8] = include_bytes!("../ui/dist/app.css");
+
+fn message_box(title: &str, text: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+    let w = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    unsafe { MessageBoxW(std::ptr::null_mut(), w(text).as_ptr(), w(title).as_ptr(), MB_OK | MB_ICONERROR) };
+}
+
+fn main() {
+    let t0 = std::time::Instant::now();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--register") {
+        std::process::exit(store::register_file_association(true));
+    }
+    if args.iter().any(|a| a == "--unregister") {
+        std::process::exit(store::register_file_association(false));
+    }
+    let paths: Vec<String> = args
+        .iter()
+        .filter(|a| !a.starts_with("--"))
+        .filter_map(|a| std::fs::canonicalize(a).ok())
+        .map(|p| p.to_string_lossy().trim_start_matches(r"\\?\").to_string())
+        .collect();
+
+    // Single instance: forward paths to the running window and exit.
+    let _guard = match single::acquire(&paths) {
+        single::Role::Secondary => return,
+        single::Role::Primary(g) => g,
+    };
+
+    if wry::webview_version().is_err() {
+        message_box(
+            "mdit",
+            "The Microsoft Edge WebView2 Runtime is required but was not found.\n\n\
+             Install the Evergreen runtime from:\nhttps://developer.microsoft.com/microsoft-edge/webview2/\n\nthen start mdit again.",
+        );
+        return;
+    }
+
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    single::listen(proxy.clone());
+
+    let win_state = store::load_window_state();
+    let window = WindowBuilder::new()
+        .with_title("mdit")
+        .with_inner_size(LogicalSize::new(win_state.w, win_state.h))
+        .with_min_inner_size(LogicalSize::new(480.0, 320.0))
+        .with_maximized(win_state.maximized)
+        .with_visible(false)
+        .build(&event_loop)
+        .expect("window");
+
+    let startup: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(paths));
+    let host = host::Host::new(proxy.clone(), startup);
+
+    let mut ctx = WebContext::new(Some(store::data_dir().join("webview2")));
+    let h = host.clone();
+    let p_dd = proxy.clone();
+    let webview = WebViewBuilder::new_with_web_context(&mut ctx)
+        .with_custom_protocol("mdit".into(), |_id, req| {
+            let path = req.uri().path().to_string();
+            let (status, mime, body): (u16, &str, std::borrow::Cow<'static, [u8]>) = match path.as_str() {
+                "/" | "/index.html" => (200, "text/html; charset=utf-8", INDEX_HTML.into()),
+                "/app.js" => (200, "text/javascript; charset=utf-8", APP_JS.into()),
+                "/app.css" => (200, "text/css; charset=utf-8", APP_CSS.into()),
+                p if p.starts_with("/file/") => match host::serve_local_image(&p[6..]) {
+                    Some((m, b)) => (200, m, b.into()),
+                    None => (404, "text/plain", b"not found".to_vec().into()),
+                },
+                _ => (404, "text/plain", b"not found".to_vec().into()),
+            };
+            wry::http::Response::builder()
+                .status(status)
+                .header("Content-Type", mime)
+                .header(
+                    "Content-Security-Policy",
+                    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'",
+                )
+                .header("Cache-Control", "no-store")
+                .body(body)
+                .unwrap()
+        })
+        .with_url("http://mdit.localhost/")
+        .with_ipc_handler(move |req| h.handle(req.body()))
+        .with_drag_drop_handler(move |ev| match ev {
+            DragDropEvent::Drop { paths, .. } if !paths.is_empty() => {
+                let v: Vec<String> = paths.iter().map(|p| p.to_string_lossy().to_string()).collect();
+                let _ = p_dd.send_event(UserEvent::OpenPaths(v));
+                true
+            }
+            DragDropEvent::Enter { paths, .. } => !paths.is_empty(),
+            DragDropEvent::Over { .. } => false,
+            _ => false,
+        })
+        .build(&window);
+    let webview = match webview {
+        Ok(w) => w,
+        Err(e) => {
+            message_box("mdit", &format!("Could not start the WebView2 editor surface:\n{e}"));
+            return;
+        }
+    };
+
+    // Safety net: never leave the window hidden if the page fails to report ready.
+    let p = proxy.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(6));
+        let _ = p.send_event(UserEvent::Show);
+    });
+
+    let mut exiting = false;
+    let mut shown = false;
+    event_loop.run(move |event, _, flow| {
+        *flow = ControlFlow::Wait;
+        match event {
+            Event::UserEvent(ue) => match ue {
+                UserEvent::Eval(js) => {
+                    let _ = webview.evaluate_script(&js);
+                }
+                UserEvent::OpenPaths(v) => {
+                    window.set_minimized(false);
+                    window.set_focus();
+                    let js = format!("window.__host.recv({})", serde_json::json!({"type":"open_paths","paths":v}));
+                    let _ = webview.evaluate_script(&js);
+                }
+                UserEvent::SetTitle(t) => window.set_title(&t),
+                UserEvent::Show => {
+                    if !window.is_visible() {
+                        window.set_visible(true);
+                        window.set_focus();
+                    }
+                    if !shown {
+                        shown = true;
+                        if let Some(f) = std::env::var_os("MDIT_BENCH_OUT") {
+                            let _ = std::fs::write(f, format!("ready_ms={}", t0.elapsed().as_millis()));
+                        }
+                    }
+                }
+                UserEvent::ExitNow => {
+                    store::save_window_state(&window);
+                    *flow = ControlFlow::Exit;
+                }
+            },
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                if exiting {
+                    store::save_window_state(&window);
+                    *flow = ControlFlow::Exit;
+                    return;
+                }
+                exiting = true;
+                // Ask JS to flush session/recovery, with a fallback timer.
+                let _ = webview.evaluate_script("window.__host.recv({type:'flush_and_exit'})");
+                let p = proxy.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(2500));
+                    let _ = p.send_event(UserEvent::ExitNow);
+                });
+            }
+            _ => {}
+        }
+    });
+}
