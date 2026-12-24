@@ -28,6 +28,7 @@ const S = {
   folder: null,
   sidebar: false,
   sideMode: 'files',
+  theme: 'system',
   sideWidth: 260,
   sort: 'name',
   articles: [],
@@ -35,6 +36,7 @@ const S = {
   expanded: new Set(),
 };
 const SIDE_MODES = ['files', 'articles', 'outline'];
+const THEMES = ['system', 'light', 'dark'];
 const SIDE_MIN = 200;
 const SIDE_MAX = 480;
 let view;
@@ -116,13 +118,15 @@ function snapshotActive() {
 }
 
 function activate(t, focus = true) {
-  if (S.active === t) return;
+  if (S.active === t) return revealActiveTab();
   snapshotActive();
   S.active = t;
   let st = t.state;
   if (st.facet(sourceMode) !== S.source) st = st.update({ effects: modeComp.reconfigure(sourceMode.of(S.source)) }).state;
   env.docDir = t.path ? dirName(t.path) : '';
   view.setState(st);
+  // A background tab's diagrams may have been built under the other theme.
+  view.dispatch({ effects: refreshFx.of(null) });
   requestAnimationFrame(() => {
     view.scrollDOM.scrollTop = t.scroll;
     if (focus) view.focus();
@@ -140,9 +144,11 @@ function afterTabChange() {
   scheduleSession();
 }
 
+let shownTab = null;
 function renderTabs() {
   const bar = $('tabs');
   bar.hidden = S.tabs.length < 2;
+  const left = bar.scrollLeft;
   bar.textContent = '';
   for (const t of S.tabs) {
     const d = el('div', 'tab' + (t === S.active ? ' on' : '') + (t.dirty ? ' dirty' : ''));
@@ -159,8 +165,40 @@ function renderTabs() {
       closeTab(t);
     };
     bar.append(d);
-    if (t === S.active) requestAnimationFrame(() => d.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
   }
+  bar.scrollLeft = left;
+  // Only follow the active tab when it changes, so typing or closing others doesn't undo a manual scroll.
+  if (!bar.hidden && shownTab !== S.active) {
+    shownTab = S.active;
+    revealActiveTab();
+  } else updateTabFades();
+}
+
+function revealActiveTab() {
+  $('tabs').querySelector('.tab.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  updateTabFades();
+}
+
+function updateTabFades() {
+  const bar = $('tabs');
+  bar.classList.toggle('more-left', bar.scrollLeft > 1);
+  bar.classList.toggle('more-right', bar.scrollLeft < bar.scrollWidth - bar.clientWidth - 1);
+}
+
+function initTabs() {
+  const bar = $('tabs');
+  bar.addEventListener('scroll', updateTabFades, { passive: true });
+  // A vertical mouse wheel scrolls the strip sideways; horizontal and Ctrl (zoom) wheels are left alone.
+  bar.addEventListener(
+    'wheel',
+    (e) => {
+      if (e.ctrlKey || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
+      e.preventDefault();
+      bar.scrollLeft += e.deltaY * (e.deltaMode === 1 ? 40 : 1);
+    },
+    { passive: false },
+  );
+  new ResizeObserver(revealActiveTab).observe(bar);
 }
 
 function updateTitle() {
@@ -427,6 +465,19 @@ function initResize() {
   };
 }
 
+/* ---------- theme ---------- */
+// Native code sets the WebView2 color scheme and title bar; CSS and Mermaid follow prefers-color-scheme.
+function setTheme(theme) {
+  S.theme = theme;
+  for (const b of $('theme').children) b.setAttribute('aria-pressed', String(b.dataset.theme === theme));
+  send('set_theme', { theme });
+}
+
+function chooseTheme(theme) {
+  setTheme(theme);
+  scheduleSession();
+}
+
 /* ---------- folder contents ---------- */
 let folderSeq = 0;
 async function refreshFolder() {
@@ -677,6 +728,7 @@ function sessionJson() {
     folder: S.folder,
     sidebar: S.sidebar,
     sideMode: S.sideMode,
+    theme: S.theme,
     sideWidth: S.sideWidth,
     sort: S.sort,
     source: S.source,
@@ -703,6 +755,7 @@ async function restoreSession() {
   S.sidebar = !!s.sidebar;
   S.sideMode = SIDE_MODES.includes(s.sideMode) ? s.sideMode : 'files';
   S.sort = s.sort === 'modified' ? 'modified' : 'name';
+  S.theme = THEMES.includes(s.theme) ? s.theme : 'system';
   if (Number.isFinite(s.sideWidth)) S.sideWidth = s.sideWidth;
   let activeTabObj = null;
   for (let i = 0; i < (s.tabs || []).length; i++) {
@@ -776,9 +829,15 @@ async function init() {
   $('side-toggle').onmousedown = (e) => e.preventDefault(); // keep the editor focused
   $('side-toggle').onclick = toggleSidebar;
   initResize();
+  initTabs();
+  for (const b of $('theme').children) {
+    b.onmousedown = (e) => e.preventDefault(); // keep the editor focused
+    b.onclick = () => chooseTheme(b.dataset.theme);
+  }
 
   const startup = await call('startup');
   await restoreSession();
+  setTheme(S.theme); // before 'ready', so the window is first shown in the chosen theme
   setSideWidth(S.sideWidth);
   setSidebar(S.sidebar);
   if (S.folder) send('watch_folder', { path: S.folder });
@@ -846,6 +905,7 @@ function onKey(e) {
   else if (lk === 'w') closeTab(S.active);
   else if (lk === '/') toggleSource();
   else if (lk === 'l' && e.shiftKey) toggleSidebar();
+  else if (lk === 'd' && e.shiftKey) chooseTheme(THEMES[(THEMES.indexOf(S.theme) + 1) % THEMES.length]);
   else if (lk === 'tab' || k === 'Tab') {
     const i = S.tabs.indexOf(S.active);
     const n = S.tabs.length;

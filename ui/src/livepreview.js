@@ -5,6 +5,7 @@ import { Facet, StateEffect, StateField } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, WidgetType } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
 import { call } from './host.js';
+import { sketch, uniquifyIds, wantsSketch } from './sketch.js';
 
 export const sourceMode = Facet.define({ combine: (v) => (v.length ? v[v.length - 1] : false) });
 export const refreshFx = StateEffect.define();
@@ -196,6 +197,11 @@ class MermaidWidget extends WidgetType {
       if (r.ok) {
         wrap.classList.remove('err');
         wrap.innerHTML = r.svg; // CSP forbids scripts; SVG is produced locally by merman
+        const svg = wrap.querySelector('svg');
+        if (svg) {
+          uniquifyIds(svg);
+          if (wantsSketch(this.src)) sketch(svg, this.src);
+        }
       } else {
         wrap.classList.add('err');
         wrap.append(el('div', 'cm-mmd-err', 'Mermaid: ' + r.error));

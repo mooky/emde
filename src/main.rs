@@ -9,15 +9,17 @@ use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
-    window::WindowBuilder,
+    window::{Theme, WindowBuilder},
 };
-use wry::{DragDropEvent, WebContext, WebViewBuilder};
+use wry::{DragDropEvent, WebContext, WebViewBuilder, WebViewExtWindows};
 
 pub enum UserEvent {
     /// JS expression to evaluate in the page.
     Eval(String),
     OpenPaths(Vec<String>),
     SetTitle(String),
+    /// "light", "dark", or anything else to follow Windows.
+    SetTheme(String),
     Show,
     /// JS has flushed its state; really exit.
     ExitNow,
@@ -28,6 +30,9 @@ pub type Proxy = EventLoopProxy<UserEvent>;
 const INDEX_HTML: &[u8] = include_bytes!("../ui/dist/index.html");
 const APP_JS: &[u8] = include_bytes!("../ui/dist/app.js");
 const APP_CSS: &[u8] = include_bytes!("../ui/dist/app.css");
+const DIAGRAM_FONT: &[u8] = include_bytes!("../ui/dist/virgil.woff2");
+/// Embedded so the notices travel with a lone mdit.exe.
+const LICENSES: &str = concat!(include_str!("../licenses/Virgil-OFL.txt"), "\n\n", include_str!("../licenses/roughjs-MIT.txt"));
 
 fn message_box(title: &str, text: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
@@ -93,6 +98,8 @@ fn main() {
                 "/" | "/index.html" => (200, "text/html; charset=utf-8", INDEX_HTML.into()),
                 "/app.js" => (200, "text/javascript; charset=utf-8", APP_JS.into()),
                 "/app.css" => (200, "text/css; charset=utf-8", APP_CSS.into()),
+                "/virgil.woff2" => (200, "font/woff2", DIAGRAM_FONT.into()),
+                "/licenses.txt" => (200, "text/plain; charset=utf-8", LICENSES.as_bytes().into()),
                 p if p.starts_with("/file/") => match host::serve_local_image(&p[6..]) {
                     Some((m, b)) => (200, m, b.into()),
                     None => (404, "text/plain", b"not found".to_vec().into()),
@@ -154,6 +161,18 @@ fn main() {
                     let _ = webview.evaluate_script(&js);
                 }
                 UserEvent::SetTitle(t) => window.set_title(&t),
+                UserEvent::SetTheme(t) => {
+                    // The window theme colors the title bar; the webview's drives prefers-color-scheme.
+                    let (frame, page) = match t.as_str() {
+                        "light" => (Some(Theme::Light), wry::Theme::Light),
+                        "dark" => (Some(Theme::Dark), wry::Theme::Dark),
+                        _ => (None, wry::Theme::Auto),
+                    };
+                    window.set_theme(frame);
+                    if let Err(e) = webview.set_theme(page) {
+                        eprintln!("set_theme: {e}");
+                    }
+                }
                 UserEvent::Show => {
                     if !window.is_visible() {
                         window.set_visible(true);

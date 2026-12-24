@@ -2,12 +2,14 @@
   --bg: #ffffff; --fg: #24292f; --muted: #6e7781; --border: #d8dee4; --accent: #0969da;
   --code-bg: #f3f5f7; --sel: #b6d6fd; --side-bg: #f7f8f9; --hover: #eef0f2; --on: #e6e9ed; --line: #eceef0; --card: #ffffff;
   --tok-kw: #cf222e; --tok-str: #0a3069; --tok-num: #0550ae; --tok-com: #6e7781; --tok-fn: #8250df; --tok-type: #953800;
+  --ink: #111111;
   --ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --mono: "Cascadia Mono", Consolas, "Courier New", monospace;
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
   :root {
+    --ink: #e8e8e8;
     --bg: #1e1e1e; --fg: #d4d4d4; --muted: #8b949e; --border: #3a3a3a; --accent: #58a6ff;
     --code-bg: #2a2a2b; --sel: #264f78; --side-bg: #232324; --hover: #2c2c2e; --on: #343437; --line: #2b2b2d; --card: #2a2a2c;
     --tok-kw: #ff7b72; --tok-str: #a5d6ff; --tok-num: #79c0ff; --tok-com: #8b949e; --tok-fn: #d2a8ff; --tok-type: #ffa657;
@@ -43,6 +45,9 @@ body.nosidebar #sidebar { display: none; }
 #files .row:hover, #outline .row:hover { background: var(--hover); }
 #files .row.on, #outline .row.on { background: var(--on); }
 .chev { display: inline-block; width: 14px; color: var(--muted); }
+#theme { display: flex; gap: 2px; padding: 4px 8px 6px; border-top: 1px solid var(--line); }
+#theme .seg { font-size: 11px; padding: 2px; }
+#theme .seg[aria-pressed="true"] { background: var(--on); color: var(--fg); }
 #articles { padding-left: 8px; padding-right: 8px; }
 #articles .card { margin-bottom: 6px; padding: 8px 10px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
 #articles .card:hover { border-color: var(--border); }
@@ -57,16 +62,18 @@ body.nosidebar #sidebar { display: none; }
 #articles .group { padding: 10px 8px 2px; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 #main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-#tabs { display: flex; gap: 2px; padding: 4px 6px; overflow-x: auto; scrollbar-width: none; flex: none; }
+#tabs { display: flex; gap: 2px; padding: 4px 6px; overflow: auto hidden; scrollbar-width: none; scroll-padding-inline: 24px; flex: none; min-width: 0; --fade-l: 0px; --fade-r: 0px; mask-image: linear-gradient(to right, transparent, #000 var(--fade-l), #000 calc(100% - var(--fade-r)), transparent); }
+#tabs.more-left { --fade-l: 24px; }
+#tabs.more-right { --fade-r: 24px; }
 #tabs[hidden] { display: none; }
-body.nosidebar #tabs { padding-left: 40px; }
+body.nosidebar #tabs { margin-left: 34px; }
 /* With no tab strip, keep text clear of the floating sidebar button in narrow windows. */
 body.nosidebar #tabs[hidden] + #editor .cm-editor .cm-content { padding-left: 44px; padding-right: 44px; }
-.tab { display: flex; align-items: center; gap: 6px; padding: 3px 6px 3px 10px; font-size: 12px; color: var(--muted); border-radius: 6px; cursor: pointer; white-space: nowrap; max-width: 220px; }
-.tab .t { overflow: hidden; text-overflow: ellipsis; }
+.tab { display: flex; align-items: center; gap: 6px; padding: 3px 6px 3px 10px; font-size: 12px; color: var(--muted); border-radius: 6px; cursor: pointer; white-space: nowrap; flex: 0 1 auto; min-width: 130px; max-width: 200px; }
+.tab .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tab:hover { background: var(--hover); }
 .tab.on { background: var(--on); color: var(--fg); }
-.tab .x { width: 16px; text-align: center; border-radius: 4px; visibility: hidden; }
+.tab .x { flex: none; width: 16px; text-align: center; border-radius: 4px; visibility: hidden; }
 .tab:hover .x, .tab.on .x, .tab.dirty .x { visibility: visible; }
 .tab .x:hover { background: var(--bg); }
 .tab.dirty .x { color: var(--accent); }
@@ -152,6 +159,10 @@ body.nosidebar #tabs[hidden] + #editor .cm-editor .cm-content { padding-left: 44
 
 .cm-mmd { display: flex; justify-content: center; padding: 10px 0; margin: .3em 0; overflow-x: auto; cursor: text; }
 .cm-mmd svg { max-width: 100%; height: auto; }
+/* Hand-drawn diagrams (sketch.js). Virgil is used for diagram labels only. */
+@font-face { font-family: 'Virgil'; src: url('/virgil.woff2') format('woff2'); font-display: swap; }
+.cm-mmd svg.sketch, .cm-mmd svg.sketch :is(text, tspan) { font-family: 'Virgil', 'Segoe UI', sans-serif !important; }
+@media (prefers-color-scheme: dark) { .cm-mmd svg.sketch .sk-hatch { opacity: .6; } }
 .cm-mmd-wait, .cm-mmd-err { color: var(--muted); font-size: 13px; padding: 10px; }
 .cm-mmd.err { background: var(--code-bg); border-radius: 6px; justify-content: flex-start; }
 .cm-mmd-err { color: #cf222e; white-space: pre-wrap; font-family: var(--mono); }

@@ -205,6 +205,10 @@ impl Host {
                     let _ = this.proxy.send_event(UserEvent::SetTitle(s("title")));
                     json!(null)
                 }
+                "set_theme" => {
+                    let _ = this.proxy.send_event(UserEvent::SetTheme(s("theme")));
+                    json!(null)
+                }
                 "open_dialog" => {
                     let r = rfd::FileDialog::new()
                         .add_filter("Markdown", &["md", "markdown", "mdown", "mkd", "txt"])
