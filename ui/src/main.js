@@ -1,7 +1,8 @@
 import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { baseExtensions, headings, modeComp } from './editor.js';
-import { env, refreshFx, sourceMode } from './livepreview.js';
+import { env, refreshFx, revealFx, revealed, sourceMode } from './livepreview.js';
+import { previewText } from './preview.js';
 import { call, onHost, send } from './host.js';
 
 const $ = (id) => document.getElementById(id);
@@ -27,8 +28,15 @@ const S = {
   folder: null,
   sidebar: false,
   sideMode: 'files',
+  sideWidth: 260,
+  sort: 'name',
+  articles: [],
+  shownArticle: '',
   expanded: new Set(),
 };
+const SIDE_MODES = ['files', 'articles', 'outline'];
+const SIDE_MIN = 200;
+const SIDE_MAX = 480;
 let view;
 
 /* ---------- modal ---------- */
@@ -86,6 +94,20 @@ function tabTitle(t) {
   return t.path ? baseName(t.path) : 'Untitled';
 }
 
+/* Articles view title: "my-notes.md" -> "My Notes". Display only. */
+function articleTitle(path) {
+  if (!path) return 'Untitled';
+  const base = baseName(path).replace(/(?!^)\.[^.]*$/, '');
+  const words = base.replace(/[-_\s]+/g, ' ').trim();
+  return words ? words.replace(/(^| )(\p{Ll})/gu, (_, sp, c) => sp + c.toUpperCase()) : base;
+}
+
+// A hidden heading marker must not sit after the caret, or typing would land in front of it.
+function openCaret(doc, pos) {
+  const first = doc.line(1);
+  return pos === 0 && /^#{1,6} /.test(first.text) ? first.to : pos;
+}
+
 function snapshotActive() {
   const t = S.active;
   if (!t) return;
@@ -114,6 +136,7 @@ function afterTabChange() {
   updateStatus();
   scheduleOutline(0);
   markActiveFile();
+  renderArticles();
   scheduleSession();
 }
 
@@ -210,6 +233,7 @@ function onChange(u) {
     }
     updateStatus();
     scheduleOutline(250);
+    scheduleArticles(300);
     clearTimeout(t.recTimer);
     if (d) t.recTimer = setTimeout(() => writeRecovery(t), 1000);
     clearTimeout(t.autoTimer);
@@ -261,7 +285,9 @@ async function saveTab(t, { as = false, auto = false } = {}) {
   updateTitle();
   updateStatus();
   markActiveFile();
+  renderArticles();
   scheduleSession();
+  refreshFolder();
   return true;
 }
 
@@ -277,7 +303,8 @@ async function reloadTab(t) {
   t.conflict = false;
   if (S.active === t) {
     const head = Math.min(view.state.selection.main.head, st.doc.length);
-    view.setState(st.update({ selection: { anchor: head } }).state);
+    const effects = view.state.field(revealed) ? revealFx.of(null) : [];
+    view.setState(st.update({ selection: { anchor: head }, effects }).state);
   } else t.state = st;
   renderTabs();
   updateTitle();
@@ -300,6 +327,7 @@ async function openPath(path, { quiet = false } = {}) {
   const only = S.tabs.length === 1 ? S.tabs[0] : null;
   const reuse = only && !only.path && !isDirty(only) ? only : null;
   const t = makeTab({ path, text: r.text, eol: r.text.includes('\r\n') ? '\r\n' : '\n', mtime: r.mtime });
+  t.state = t.state.update({ selection: { anchor: openCaret(t.state.doc, 0) } }).state;
   S.tabs.push(t);
   if (reuse) {
     S.tabs.splice(S.tabs.indexOf(reuse), 1);
@@ -328,7 +356,7 @@ function insertImage(p) {
   }
   if (/[\s()]/.test(ref)) ref = `<${ref}>`;
   const text = `![${baseName(p).replace(/\.[^.]+$/, '')}](${ref})`;
-  view.dispatch(view.state.replaceSelection(text));
+  view.dispatch(view.state.update(view.state.replaceSelection(text), { userEvent: 'input.drop' }));
   view.focus();
 }
 
@@ -346,15 +374,17 @@ function toggleSource() {
   view.focus();
 }
 
-/* ---------- sidebar: files + outline ---------- */
+/* ---------- sidebar: files + articles + outline ---------- */
 function setSidebar(open, mode) {
   if (mode) S.sideMode = mode;
   S.sidebar = open;
   document.body.classList.toggle('nosidebar', !open);
   $('files').hidden = S.sideMode !== 'files';
   $('outline').hidden = S.sideMode !== 'outline';
-  $('side-files').classList.toggle('on', S.sideMode === 'files');
-  $('side-outline').classList.toggle('on', S.sideMode === 'outline');
+  $('articles').hidden = S.sideMode !== 'articles';
+  for (const m of SIDE_MODES) $('side-' + m).classList.toggle('on', S.sideMode === m);
+  $('side-toggle').setAttribute('aria-expanded', String(open));
+  if (open && S.sideMode === 'articles') renderArticles();
   if (open && S.sideMode === 'outline') scheduleOutline(0);
   scheduleSession();
 }
@@ -362,17 +392,178 @@ function setSidebar(open, mode) {
 async function setFolder(path) {
   S.folder = path;
   S.expanded = new Set([path]);
-  setSidebar(true, 'files');
+  S.articles = [];
+  setSidebar(true, S.sideMode === 'articles' ? 'articles' : 'files');
+  send('watch_folder', { path });
+  await refreshFolder();
+}
+
+const toggleSidebar = () => setSidebar(!S.sidebar);
+
+function setSideWidth(w) {
+  S.sideWidth = Math.round(Math.min(SIDE_MAX, Math.max(SIDE_MIN, w)));
+  $('sidebar').style.width = S.sideWidth + 'px';
+}
+
+function initResize() {
+  const h = $('side-resize');
+  h.onpointerdown = (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    h.setPointerCapture(e.pointerId);
+    h.classList.add('drag');
+  };
+  h.onpointermove = (e) => {
+    if (h.hasPointerCapture(e.pointerId)) setSideWidth(e.clientX);
+  };
+  h.onlostpointercapture = () => {
+    h.classList.remove('drag');
+    view.requestMeasure();
+    scheduleSession();
+  };
+  h.ondblclick = () => {
+    setSideWidth(260);
+    scheduleSession();
+  };
+}
+
+/* ---------- folder contents ---------- */
+let folderSeq = 0;
+async function refreshFolder() {
+  const seq = ++folderSeq;
+  const folder = S.folder;
+  const list = folder ? await call('list_articles', { path: folder }) : [];
+  if (seq !== folderSeq) return;
+  followRenames(S.articles, list);
+  S.articles = list;
+  renderArticles();
   await renderTree();
 }
 
-async function renderTree() {
-  const box = $('files');
+// An open file that vanished while exactly one new file with its mtime appeared was renamed.
+function followRenames(prev, list) {
+  const was = new Set(prev.map((f) => normPath(f.path)));
+  const now = new Set(list.map((f) => normPath(f.path)));
+  let moved = false;
+  for (const t of S.tabs) {
+    if (!t.path || !t.mtime) continue;
+    const key = normPath(t.path);
+    if (!was.has(key) || now.has(key)) continue;
+    const open = new Set(S.tabs.map((x) => x.path && normPath(x.path)));
+    const c = list.filter((f) => f.mtime === t.mtime && !was.has(normPath(f.path)) && !open.has(normPath(f.path)));
+    if (c.length !== 1) continue;
+    t.path = c[0].path;
+    if (t === S.active) env.docDir = dirName(t.path);
+    moved = true;
+  }
+  if (moved) {
+    renderTabs();
+    updateTitle();
+    updateStatus();
+    scheduleSession();
+  }
+}
+
+/* ---------- articles ---------- */
+let articleTimer = 0;
+function scheduleArticles(ms) {
+  if (!S.sidebar || S.sideMode !== 'articles') return;
+  clearTimeout(articleTimer);
+  articleTimer = setTimeout(renderArticles, ms);
+}
+
+function renderArticles() {
+  const box = $('articles');
+  const top = box.scrollTop;
   box.textContent = '';
+  const activePath = S.active?.path ? normPath(S.active.path) : '';
+  // Open tabs preview their buffer (unsaved edits included), everything else what's on disk.
+  const open = new Map(S.tabs.filter((t) => t.path).map((t) => [normPath(t.path), t]));
+  const headOf = (t) => docOf(t).sliceString(0, 2048);
+  const card = (title, head, on, onclick) => {
+    const r = el('div', 'row card' + (on ? ' on' : ''));
+    const top = el('div', 'top');
+    top.append(el('span', 't', title));
+    r.append(top);
+    const preview = previewText(head);
+    if (preview) r.append(el('div', 'pv', preview));
+    r.onclick = onclick;
+    box.append(r);
+    return r;
+  };
+
+  if (S.folder) {
+    const bar = el('div', 'sort');
+    for (const [key, label] of [['name', 'Name'], ['modified', 'Modified']]) {
+      const b = el('span', 'opt' + (S.sort === key ? ' on' : ''), label);
+      b.title = 'Sort by ' + label.toLowerCase();
+      b.onclick = () => {
+        S.sort = key;
+        renderArticles();
+        scheduleSession();
+      };
+      bar.append(b);
+    }
+    box.append(bar);
+  }
+
+  for (const t of S.tabs) if (!t.path) card(articleTitle(null), headOf(t), t === S.active, () => activate(t));
+
   if (!S.folder) {
     const b = el('button', 'primary', 'Open folder…');
     b.onclick = pickFolder;
     box.append(el('div', 'empty', 'No folder open.'), b);
+    return;
+  }
+  if (!S.articles.length) box.append(el('div', 'empty', 'No Markdown files.'));
+
+  const root = normPath(S.folder).replace(/\\$/, '');
+  const groups = new Map();
+  for (const f of S.articles) {
+    const dir = dirName(f.path);
+    const rel = normPath(dir).length > root.length ? dir.slice(root.length + 1) : '';
+    if (!groups.has(rel)) groups.set(rel, []);
+    groups.get(rel).push({ ...f, title: articleTitle(f.path) });
+  }
+  const text = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+  const byName = (a, b) => text(a.title, b.title) || text(a.path, b.path);
+  const newest = (g) => Math.max(...groups.get(g).map((f) => f.mtime));
+  const order = [...groups.keys()].sort((a, b) => (!a ? -1 : !b ? 1 : S.sort === 'modified' ? newest(b) - newest(a) : text(a, b)));
+  let current = null;
+  for (const rel of order) {
+    if (rel) box.append(el('div', 'group', rel.replace(/\\/g, ' / ')));
+    const files = groups.get(rel).sort(S.sort === 'modified' ? (a, b) => b.mtime - a.mtime : byName);
+    for (const f of files) {
+      const on = normPath(f.path) === activePath;
+      const t = open.get(normPath(f.path));
+      const r = card(f.title, t ? headOf(t) : f.head, on, () => openPath(f.path));
+      r.title = f.path;
+      if (S.sort === 'modified') r.firstChild.append(el('span', 'date', shortDate(f.mtime)));
+      if (on) current = r;
+    }
+  }
+  box.scrollTop = top;
+  // Follow the active card only when it changes, so re-renders while typing don't move the list.
+  if (current && S.shownArticle !== activePath && !box.hidden && S.sidebar) {
+    current.scrollIntoView({ block: 'nearest' });
+    S.shownArticle = activePath;
+  }
+}
+
+function shortDate(ms) {
+  const d = new Date(ms);
+  const today = d.toDateString() === new Date().toDateString();
+  return d.toLocaleString(undefined, today ? { hour: 'numeric', minute: '2-digit' } : { month: 'short', day: 'numeric' });
+}
+
+let treeSeq = 0;
+async function renderTree() {
+  const seq = ++treeSeq;
+  const box = $('files');
+  if (!S.folder) {
+    const b = el('button', 'primary', 'Open folder…');
+    b.onclick = pickFolder;
+    box.replaceChildren(el('div', 'empty', 'No folder open.'), b);
     return;
   }
   const head = el('div', 'root', baseName(S.folder));
@@ -380,10 +571,13 @@ async function renderTree() {
   const change = el('span', 'btn', 'change');
   change.onclick = pickFolder;
   head.append(change);
-  box.append(head);
   const list = el('div', 'tree');
-  box.append(list);
   await renderDir(list, S.folder, 0);
+  if (seq !== treeSeq) return;
+  // Swap in the finished tree so refreshes don't flicker.
+  const top = box.scrollTop;
+  box.replaceChildren(head, list);
+  box.scrollTop = top;
   markActiveFile();
 }
 
@@ -454,7 +648,7 @@ function renderOutline() {
     const r = el('div', 'row' + (i === cur ? ' on' : ''), h.text || '(empty)');
     r.style.paddingLeft = 10 + (h.level - min) * 14 + 'px';
     r.onclick = () => {
-      view.dispatch({ selection: { anchor: h.pos }, effects: EditorView.scrollIntoView(h.pos, { y: 'start', yMargin: 8 }) });
+      view.dispatch({ selection: { anchor: h.pos }, effects: EditorView.scrollIntoView(h.pos, { y: 'start', yMargin: 8 }), userEvent: 'select' });
       view.focus();
     };
     box.append(r);
@@ -483,6 +677,8 @@ function sessionJson() {
     folder: S.folder,
     sidebar: S.sidebar,
     sideMode: S.sideMode,
+    sideWidth: S.sideWidth,
+    sort: S.sort,
     source: S.source,
     autosave: S.autosave,
     expanded: [...S.expanded],
@@ -505,7 +701,9 @@ async function restoreSession() {
   S.folder = s.folder || null;
   S.expanded = new Set(s.expanded || []);
   S.sidebar = !!s.sidebar;
-  S.sideMode = s.sideMode === 'outline' ? 'outline' : 'files';
+  S.sideMode = SIDE_MODES.includes(s.sideMode) ? s.sideMode : 'files';
+  S.sort = s.sort === 'modified' ? 'modified' : 'name';
+  if (Number.isFinite(s.sideWidth)) S.sideWidth = s.sideWidth;
   let activeTabObj = null;
   for (let i = 0; i < (s.tabs || []).length; i++) {
     const x = s.tabs[i];
@@ -525,7 +723,7 @@ async function restoreSession() {
       t = makeTab({ id: x.id, text: rec });
     }
     if (!t) continue;
-    t.state = t.state.update({ selection: { anchor: Math.min(x.sel || 0, t.state.doc.length) } }).state;
+    t.state = t.state.update({ selection: { anchor: openCaret(t.state.doc, Math.min(x.sel || 0, t.state.doc.length)) } }).state;
     t.dirty = isDirty(t);
     S.tabs.push(t);
     if (i === s.active) activeTabObj = t;
@@ -574,14 +772,17 @@ async function init() {
     true,
   );
 
-  $('side-files').onclick = () => setSidebar(true, 'files');
-  $('side-outline').onclick = () => setSidebar(true, 'outline');
+  for (const m of SIDE_MODES) $('side-' + m).onclick = () => setSidebar(true, m);
+  $('side-toggle').onmousedown = (e) => e.preventDefault(); // keep the editor focused
+  $('side-toggle').onclick = toggleSidebar;
+  initResize();
 
   const startup = await call('startup');
   await restoreSession();
+  setSideWidth(S.sideWidth);
   setSidebar(S.sidebar);
-  if (S.folder) renderTree();
-  else renderTree();
+  if (S.folder) send('watch_folder', { path: S.folder });
+  refreshFolder();
   if (!S.tabs.length) newTab();
   else afterTabChange();
   if (startup.paths.length) await handlePaths(startup.paths);
@@ -590,6 +791,7 @@ async function init() {
 
   onHost((m) => {
     if (m.type === 'open_paths') handlePaths(m.paths);
+    else if (m.type === 'fs_changed') refreshFolder();
     else if (m.type === 'flush_and_exit') {
       for (const t of S.tabs) if (isDirty(t)) send('recovery_write', { rid: t.id, text: docOf(t).toString() });
       saveSession();
@@ -597,7 +799,10 @@ async function init() {
     }
   });
 
-  window.addEventListener('focus', checkExternal);
+  window.addEventListener('focus', () => {
+    checkExternal();
+    refreshFolder();
+  });
   window.addEventListener('contextmenu', (e) => {
     if (!e.target.closest?.('.cm-content')) e.preventDefault();
   });
@@ -640,7 +845,7 @@ function onKey(e) {
   else if (lk === 'n') newTab();
   else if (lk === 'w') closeTab(S.active);
   else if (lk === '/') toggleSource();
-  else if (lk === 'l' && e.shiftKey) setSidebar(!S.sidebar);
+  else if (lk === 'l' && e.shiftKey) toggleSidebar();
   else if (lk === 'tab' || k === 'Tab') {
     const i = S.tabs.indexOf(S.active);
     const n = S.tabs.length;

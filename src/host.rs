@@ -1,6 +1,7 @@
 //! IPC command handling between the editor surface (JS) and native code.
 use crate::{store, Proxy, UserEvent};
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
@@ -59,6 +60,98 @@ pub fn serve_local_image(enc: &str) -> Option<(&'static str, Vec<u8>)> {
 fn is_md_like(name: &str) -> bool {
     let l = name.to_ascii_lowercase();
     [".md", ".markdown", ".mdown", ".mkd", ".txt"].iter().any(|e| l.ends_with(e))
+}
+
+const SKIP_DIRS: [&str; 2] = ["node_modules", "target"];
+
+/// Markdown files under `root` with modification times, for the Articles view.
+/// Bounded in depth and entry count; links/junctions are not followed.
+fn list_articles(root: &str) -> Vec<Value> {
+    let mut out = vec![];
+    let mut stack = vec![(std::path::PathBuf::from(root), 0)];
+    let mut seen = 0;
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            seen += 1;
+            if seen > 20_000 || out.len() >= 2_000 {
+                return out;
+            }
+            let name = e.file_name().to_string_lossy().to_string();
+            let Ok(ft) = e.file_type() else { continue };
+            if name.starts_with('.') || SKIP_DIRS.contains(&name.as_str()) {
+                continue;
+            }
+            if ft.is_dir() {
+                if depth < 8 {
+                    stack.push((e.path(), depth + 1));
+                }
+            } else if is_md_like(&name) && !name.to_ascii_lowercase().ends_with(".txt") {
+                let p = e.path();
+                let head = if ft.is_file() { read_head(&p) } else { String::new() };
+                out.push(json!({ "path": p.to_string_lossy(), "mtime": mtime_ms(&p), "head": head }));
+            }
+        }
+    }
+    out
+}
+
+/// The first 2 KB of a file, for card previews. Cloud placeholders are left alone
+/// so that listing a folder never triggers downloads.
+fn read_head(p: &std::path::Path) -> String {
+    use std::io::Read;
+    use std::os::windows::fs::MetadataExt;
+    // OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS
+    const REMOTE: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
+    if std::fs::metadata(p).map_or(true, |m| m.file_attributes() & REMOTE != 0) {
+        return String::new();
+    }
+    let mut buf = Vec::with_capacity(2048);
+    if std::fs::File::open(p).and_then(|f| f.take(2048).read_to_end(&mut buf)).is_err() {
+        return String::new();
+    }
+    String::from_utf8_lossy(&buf).trim_start_matches('\u{feff}').trim_end_matches('\u{fffd}').to_string()
+}
+
+static WATCH_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Tell the page when anything under the open folder changes. A newer call replaces the watch.
+fn watch_folder(path: String, proxy: Proxy) {
+    use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
+        FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
+    };
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+
+    let gen = WATCH_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    if path.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let w: Vec<u16> = path.encode_utf16().chain([0]).collect();
+        let filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE;
+        let h = unsafe { FindFirstChangeNotificationW(w.as_ptr(), 1, filter) };
+        if h == INVALID_HANDLE_VALUE {
+            return;
+        }
+        while WATCH_GEN.load(Ordering::SeqCst) == gen {
+            match unsafe { WaitForSingleObject(h, 500) } {
+                WAIT_OBJECT_0 => {
+                    // Coalesce bursts (atomic saves are several events).
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    let more = unsafe { FindNextChangeNotification(h) } != 0;
+                    let _ = proxy.send_event(UserEvent::Eval("window.__host.recv({type:'fs_changed'})".into()));
+                    if !more {
+                        break;
+                    }
+                }
+                WAIT_TIMEOUT => {}
+                _ => break,
+            }
+        }
+        unsafe { FindCloseChangeNotification(h) };
+    });
 }
 
 fn render_mermaid(src: &str, dark: bool) -> Result<String, String> {
@@ -169,6 +262,11 @@ impl Host {
                     json!({
                         "dirs": dirs, "files": files
                     })
+                }
+                "list_articles" => json!(list_articles(&s("path"))),
+                "watch_folder" => {
+                    watch_folder(s("path"), this.proxy.clone());
+                    json!(null)
                 }
                 "mermaid" => match render_mermaid(&s("src"), msg["dark"].as_bool().unwrap_or(false)) {
                     Ok(svg) => json!({ "ok": true, "svg": svg }),

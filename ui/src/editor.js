@@ -12,7 +12,7 @@ import { css } from '@codemirror/lang-css';
 import { html } from '@codemirror/lang-html';
 import { rust } from '@codemirror/lang-rust';
 import { yaml } from '@codemirror/lang-yaml';
-import { blockField, livePlugin, sourceMode } from './livepreview.js';
+import { blockField, livePlugin, revealOnInput, revealed, sourceMode } from './livepreview.js';
 
 export const modeComp = new Compartment();
 
@@ -77,6 +77,8 @@ export function baseExtensions({ onChange, source }) {
     EditorView.contentAttributes.of({ spellcheck: 'true' }),
     EditorView.editorAttributes.compute([sourceMode], (s) => ({ class: s.facet(sourceMode) ? 'cm-source' : 'cm-live' })),
     modeComp.of(sourceMode.of(!!source)),
+    revealed,
+    revealOnInput,
     livePlugin,
     blockField,
     EditorView.updateListener.of((u) => onChange(u)),

@@ -11,6 +11,27 @@ export const refreshFx = StateEffect.define();
 // Mutable environment read by widgets at creation time.
 export const env = { docDir: '', dark: false };
 
+// Markup under the selection is revealed only once the user has clicked or typed,
+// so a freshly opened file doesn't show line 1's markers just because the caret starts there.
+export const revealFx = StateEffect.define();
+export const revealed = StateField.define({
+  create: () => false,
+  update: (v, tr) =>
+    v ||
+    tr.effects.some((e) => e.is(revealFx)) ||
+    ['input', 'delete', 'select', 'move', 'undo', 'redo'].some((e) => tr.isUserEvent(e)),
+});
+
+// For input CodeMirror doesn't report as a transaction: a click or caret key that leaves the caret where it was.
+const reveal = (view) => {
+  if (!view.state.field(revealed)) view.dispatch({ effects: revealFx.of(null) });
+  return false;
+};
+export const revealOnInput = EditorView.domEventHandlers({
+  mouseup: (e, view) => reveal(view),
+  keydown: (e, view) => !e.ctrlKey && !e.metaKey && /^(Arrow|Home|End|Page)/.test(e.key) && reveal(view),
+});
+
 const HIDE = Decoration.replace({});
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -130,7 +151,7 @@ function buildTable(text) {
 
 function enterBlock(view, dom) {
   const pos = view.posAtDOM(dom);
-  view.dispatch({ selection: { anchor: pos }, scrollIntoView: false });
+  view.dispatch({ selection: { anchor: pos }, scrollIntoView: false, userEvent: 'select.pointer' });
   view.focus();
 }
 
@@ -302,6 +323,7 @@ function closedFence(state, node) {
 }
 
 function selTouches(state) {
+  if (!state.field(revealed)) return () => false;
   const sel = state.selection.ranges;
   return (a, b) => sel.some((r) => r.from <= b && r.to >= a);
 }
@@ -482,6 +504,7 @@ export const livePlugin = ViewPlugin.fromClass(
         u.docChanged ||
         u.selectionSet ||
         u.viewportChanged ||
+        u.startState.field(revealed) !== u.state.field(revealed) ||
         syntaxTree(u.state) !== syntaxTree(u.startState) ||
         u.startState.facet(sourceMode) !== u.state.facet(sourceMode) ||
         u.transactions.some((t) => t.effects.some((e) => e.is(refreshFx)))
@@ -526,6 +549,7 @@ export const blockField = StateField.define({
     if (
       tr.docChanged ||
       tr.selection ||
+      tr.startState.field(revealed) !== tr.state.field(revealed) ||
       syntaxTree(tr.state) !== syntaxTree(tr.startState) ||
       tr.startState.facet(sourceMode) !== tr.state.facet(sourceMode) ||
       tr.effects.some((e) => e.is(refreshFx))
