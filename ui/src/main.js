@@ -469,13 +469,43 @@ function initResize() {
 // Native code sets the WebView2 color scheme and title bar; CSS and Mermaid follow prefers-color-scheme.
 function setTheme(theme) {
   S.theme = theme;
-  for (const b of $('theme').children) b.setAttribute('aria-pressed', String(b.dataset.theme === theme));
+  for (const b of $('theme').children) {
+    const on = b.dataset.theme === theme;
+    b.setAttribute('aria-checked', String(on));
+    if (on) $('theme-btn').setAttribute('aria-label', `Theme: ${b.textContent}`);
+  }
   send('set_theme', { theme });
 }
 
 function chooseTheme(theme) {
   setTheme(theme);
   scheduleSession();
+}
+
+// The popover gives Esc, outside-click dismissal and focus return; this adds the menu behaviour.
+function initThemeMenu() {
+  const menu = $('theme');
+  const items = [...menu.children];
+  $('theme-btn').onmousedown = (e) => e.preventDefault(); // keep the editor focused
+  menu.addEventListener('toggle', (e) => {
+    if (e.newState === 'open') items.find((b) => b.dataset.theme === S.theme).focus();
+  });
+  for (const b of items) {
+    b.onclick = () => {
+      chooseTheme(b.dataset.theme);
+      menu.hidePopover();
+    };
+  }
+  menu.onkeydown = (e) => {
+    const i = items.indexOf(document.activeElement);
+    const n = items.length;
+    const to = { ArrowDown: (i + 1) % n, ArrowUp: (i + n - 1) % n, Home: 0, End: n - 1 }[e.key];
+    if (e.key === 'Tab') menu.hidePopover();
+    else if (to !== undefined) {
+      e.preventDefault();
+      items[to].focus();
+    }
+  };
 }
 
 /* ---------- folder contents ---------- */
@@ -843,10 +873,7 @@ async function init() {
   $('side-toggle').onclick = toggleSidebar;
   initResize();
   initTabs();
-  for (const b of $('theme').children) {
-    b.onmousedown = (e) => e.preventDefault(); // keep the editor focused
-    b.onclick = () => chooseTheme(b.dataset.theme);
-  }
+  initThemeMenu();
 
   const startup = await call('startup');
   await restoreSession();
