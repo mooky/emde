@@ -45,9 +45,6 @@ body.nosidebar #sidebar { display: none; }
 #files .row:hover, #outline .row:hover { background: var(--hover); }
 #files .row.on, #outline .row.on { background: var(--on); }
 .chev { display: inline-block; width: 14px; color: var(--muted); }
-#theme { display: flex; gap: 2px; padding: 4px 8px 6px; border-top: 1px solid var(--line); }
-#theme .seg { font-size: 11px; padding: 2px; }
-#theme .seg[aria-pressed="true"] { background: var(--on); color: var(--fg); }
 #articles { padding-left: 8px; padding-right: 8px; }
 #articles .card { margin-bottom: 6px; padding: 8px 10px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
 #articles .card:hover { border-color: var(--border); }
@@ -78,9 +75,15 @@ body.nosidebar #tabs[hidden] + #editor .cm-editor .cm-content { padding-left: 44
 .tab .x:hover { background: var(--bg); }
 .tab.dirty .x { color: var(--accent); }
 #editor { flex: 1; min-height: 0; }
-#status { flex: none; display: flex; justify-content: space-between; gap: 12px; padding: 2px 12px; font-size: 11px; color: var(--muted); user-select: none; }
-#st-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#status { flex: none; display: flex; align-items: center; gap: 12px; padding: 2px 12px; font-size: 11px; color: var(--muted); user-select: none; }
+#st-path { margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #st-right { white-space: nowrap; }
+#theme-btn { flex: none; display: flex; padding: 2px 3px; margin-right: -6px; border: none; background: transparent; color: var(--muted); }
+#theme-btn:hover, #theme-btn:focus-visible { color: var(--fg); background: var(--hover); }
+#theme { position: fixed; inset: auto 6px 24px auto; margin: 0; padding: 4px; min-width: 110px; background: var(--card); color: var(--fg); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 4px 14px rgba(0,0,0,.2); }
+#theme button { display: block; width: 100%; text-align: left; border: none; background: transparent; font-size: 12px; padding: 3px 8px 3px 22px; position: relative; }
+#theme button:hover, #theme button:focus-visible { background: var(--hover); }
+#theme button[aria-checked="true"]::before { content: "✓"; position: absolute; left: 7px; }
 
 #modal { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: flex; align-items: center; justify-content: center; z-index: 10; }
 #modal[hidden] { display: none; }

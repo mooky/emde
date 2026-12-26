@@ -18,16 +18,21 @@
     <div id="files"></div>
     <div id="articles" hidden></div>
     <div id="outline" hidden></div>
-    <div id="theme" role="group" aria-label="Theme" title="Theme (Ctrl+Shift+D cycles)">
-      <button type="button" class="seg" data-theme="system">System</button><button type="button" class="seg" data-theme="light">Light</button><button type="button" class="seg" data-theme="dark">Dark</button>
-    </div>
     <div id="side-resize" title="Drag to resize"></div>
   </aside>
   <main id="main">
     <div id="tabs" hidden></div>
     <div id="editor"></div>
-    <div id="status"><span id="st-path"></span><span id="st-right"></span></div>
+    <div id="status">
+      <span id="st-path"></span><span id="st-right"></span>
+      <button id="theme-btn" type="button" popovertarget="theme" aria-haspopup="menu" title="Theme (Ctrl+Shift+D cycles)">
+        <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></svg>
+      </button>
+    </div>
   </main>
+</div>
+<div id="theme" popover role="menu" aria-label="Theme">
+  <button type="button" role="menuitemradio" tabindex="-1" data-theme="system">System</button><button type="button" role="menuitemradio" tabindex="-1" data-theme="light">Light</button><button type="button" role="menuitemradio" tabindex="-1" data-theme="dark">Dark</button>
 </div>
 <div id="modal" hidden></div>
 <script src="app.js"></script>
