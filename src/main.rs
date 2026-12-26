@@ -3,6 +3,8 @@
 mod host;
 mod single;
 mod store;
+#[cfg(test)]
+mod testutil;
 
 use std::sync::{Arc, Mutex};
 use tao::{

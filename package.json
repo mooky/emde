@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "build": "node ui/build.mjs",
-    "watch": "node ui/build.mjs --watch"
+    "watch": "node ui/build.mjs --watch",
+    "test": "node --test \"ui/test/*.test.js\""
   },
   "dependencies": {
     "@codemirror/commands": "6.11.2",
