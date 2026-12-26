@@ -1,0 +1,117 @@
+# emde
+
+A small, fast Markdown editor for Windows with live preview. It is a single `emde.exe` written in Rust, with a WebView2 editor surface built on CodeMirror.
+
+![emde in the light theme: the Files sidebar, two tabs, and a rendered note with a task list and a table](docs/screenshots/editor-light.png)
+
+![emde in the dark theme: the Outline sidebar and hand-sketched Mermaid diagrams](docs/screenshots/diagrams-dark.png)
+
+## Features
+
+- **Live preview.** Markdown markup is hidden except where you are editing. Headings, emphasis, links, task lists, tables, images and fenced code are rendered in place. `Ctrl+/` switches to source mode.
+- **Mermaid diagrams**, rendered natively and drawn in a hand-sketched style.
+- **Tabs and one window.** Opening another file while emde is running adds a tab to the existing window.
+- **Sidebar** with a file tree, an article list with previews (sort by name or modified date) and a document outline.
+- **Autosave** for files that have a path (can be turned off), with unsaved text recovered and the session restored at the next start.
+- **External changes** are picked up: unmodified tabs reload, and saving over a file that changed on disk asks first.
+- **Themes:** System, Light and Dark.
+- **Drag and drop** files, folders and images onto the window.
+
+### Keyboard shortcuts
+
+| Keys | Action |
+|:-----|:-------|
+| `Ctrl+N` / `Ctrl+W` | New tab / close tab |
+| `Ctrl+O` / `Ctrl+Shift+O` | Open file / open folder |
+| `Ctrl+S` / `Ctrl+Shift+S` | Save / save as |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
+| `Ctrl+B` / `Ctrl+I` | Bold / italic |
+| `Ctrl+F` or `Ctrl+H` | Find and replace |
+| `Ctrl+/` | Toggle source mode |
+| `Ctrl+Shift+L` | Toggle sidebar |
+| `Ctrl+Shift+D` | Cycle theme |
+| `Ctrl+Click` | Follow a link |
+
+## Requirements
+
+- Windows 10 or 11
+- [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) (already present on Windows 11 and most Windows 10 machines)
+
+To build from source you also need:
+
+- [Rust](https://rustup.rs/) (stable, MSVC toolchain, with the Visual Studio C++ Build Tools)
+- [Node.js](https://nodejs.org/) 24 (CI uses 24.18.0)
+
+## Install
+
+There is no installer. Get the source, [build it](#build-windows), and copy `target\release\emde.exe` wherever you like.
+
+```sh
+git clone https://github.com/mooky/emde.git
+cd emde
+```
+
+## Build (Windows)
+
+Requires [Node.js](https://nodejs.org/) and [Rust](https://rustup.rs/).
+
+Run `build.bat` from any folder, or double-click it. It builds the source currently checked out (it does not pull): `npm ci`, the UI, then `cargo build --release --locked`. The finished app is `target\release\emde.exe`.
+
+If a step fails, the script names it and exits with a non-zero code.
+
+To run the same steps by hand:
+
+```sh
+npm ci
+npm run build
+cargo build --release --locked
+```
+
+The UI has to be built first, because the executable embeds `ui/dist`.
+
+## Run
+
+```sh
+target\release\emde.exe
+target\release\emde.exe notes.md C:\path\to\folder
+```
+
+To make emde the handler for `.md`, `.markdown` and `.mdown` files for the current user (no admin rights needed), run `emde.exe --register`. `emde.exe --unregister` removes those registry keys. Windows may still ask you to confirm the default app.
+
+Session, recovery and window data are stored in `%LOCALAPPDATA%\emde`. Set `EMDE_DATA_DIR` to use another folder.
+
+## Test
+
+```sh
+npm ci
+npm run build
+npm test
+cargo test --locked
+```
+
+`npm test` runs the UI unit tests; `cargo test` runs the Rust ones. CI runs both on Windows.
+
+## Project layout
+
+| Path | Contents |
+|:-----|:---------|
+| `src/` | Rust app: window, WebView2 host, file access, single instance |
+| `ui/src/` | Editor UI (JavaScript and CSS) |
+| `ui/test/` | UI unit tests |
+| `ui/build.mjs` | esbuild script that writes `ui/dist` |
+| `tools/` | Development scripts that drive the running app, and sample documents |
+| `prototypes/` | Early throwaway benchmarks |
+| `licenses/` | Third-party license notices |
+| `docs/screenshots/` | Images used in this README |
+
+## License
+
+emde is released under the [MIT License](LICENSE).
+
+Third-party notices:
+
+- [Virgil font](licenses/Virgil-OFL.txt), SIL Open Font License 1.1
+- [Rough.js](licenses/roughjs-MIT.txt), MIT License
+- [WebView2 SDK](prototypes/B-webview2/third_party/webview2/LICENSE.txt), used only by the prototypes
+
+Other dependencies are listed in [Cargo.toml](Cargo.toml) and [package.json](package.json) and keep their own licenses.

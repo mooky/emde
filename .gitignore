@@ -1,3 +1,22 @@
 target/
 node_modules/
 ui/dist/
+prototypes/out/
+
+# Logs
+*.log
+
+# Local environment files
+.env
+.env.*
+!.env.example
+
+# Editors and OS
+.vscode/
+.idea/
+.vs/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+Desktop.ini
