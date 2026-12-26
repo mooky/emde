@@ -59,13 +59,14 @@ body.nosidebar #sidebar { display: none; }
 #articles .group { padding: 10px 8px 2px; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 #main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-#tabs { display: flex; gap: 2px; padding: 4px 6px; overflow: auto hidden; scrollbar-width: none; scroll-padding-inline: 24px; flex: none; min-width: 0; --fade-l: 0px; --fade-r: 0px; mask-image: linear-gradient(to right, transparent, #000 var(--fade-l), #000 calc(100% - var(--fade-r)), transparent); }
+#tabbar { display: flex; align-items: center; flex: none; min-width: 0; padding-right: 6px; }
+/* The strip is only as wide as its tabs, so the new-file button follows the last one and stays put once they overflow. */
+#tabs { display: flex; gap: 2px; padding: 4px 4px 4px 6px; overflow: auto hidden; scrollbar-width: none; scroll-padding-inline: 24px; flex: 0 1 auto; min-width: 0; --fade-l: 0px; --fade-r: 0px; mask-image: linear-gradient(to right, transparent, #000 var(--fade-l), #000 calc(100% - var(--fade-r)), transparent); }
 #tabs.more-left { --fade-l: 24px; }
 #tabs.more-right { --fade-r: 24px; }
-#tabs[hidden] { display: none; }
-body.nosidebar #tabs { margin-left: 34px; }
-/* With no tab strip, keep text clear of the floating sidebar button in narrow windows. */
-body.nosidebar #tabs[hidden] + #editor .cm-editor .cm-content { padding-left: 44px; padding-right: 44px; }
+body.nosidebar #tabbar { padding-left: 34px; }
+#new-tab { flex: none; width: 24px; height: 24px; padding: 0; display: flex; align-items: center; justify-content: center; border: none; border-radius: 6px; background: transparent; color: var(--muted); }
+#new-tab:hover, #new-tab:focus-visible { background: var(--hover); color: var(--fg); }
 .tab { display: flex; align-items: center; gap: 6px; padding: 3px 6px 3px 10px; font-size: 12px; color: var(--muted); border-radius: 6px; cursor: pointer; white-space: nowrap; flex: 0 1 auto; min-width: 130px; max-width: 200px; }
 .tab .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tab:hover { background: var(--hover); }

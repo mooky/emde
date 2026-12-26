@@ -131,7 +131,6 @@ function afterTabChange() {
 let shownTab = null;
 function renderTabs() {
   const bar = $('tabs');
-  bar.hidden = S.tabs.length < 2;
   const left = bar.scrollLeft;
   bar.textContent = '';
   for (const t of S.tabs) {
@@ -152,7 +151,7 @@ function renderTabs() {
   }
   bar.scrollLeft = left;
   // Only follow the active tab when it changes, so typing or closing others doesn't undo a manual scroll.
-  if (!bar.hidden && shownTab !== S.active) {
+  if (shownTab !== S.active) {
     shownTab = S.active;
     revealActiveTab();
   } else updateTabFades();
@@ -831,6 +830,8 @@ async function init() {
   $('side-toggle').onclick = toggleSidebar;
   initResize();
   initTabs();
+  $('new-tab').onmousedown = (e) => e.preventDefault(); // keep the editor focused
+  $('new-tab').onclick = () => newTab();
   initThemeMenu();
 
   const startup = await call('startup');
