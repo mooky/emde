@@ -498,6 +498,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
+name = "emde"
+version = "0.1.0"
+dependencies = [
+ "merman",
+ "rfd",
+ "serde",
+ "serde_json",
+ "tao",
+ "windows-sys 0.61.2",
+ "wry",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1259,19 +1272,6 @@ dependencies = [
  "log",
  "tendril",
  "web_atoms",
-]
-
-[[package]]
-name = "mdit"
-version = "0.1.0"
-dependencies = [
- "merman",
- "rfd",
- "serde",
- "serde_json",
- "tao",
- "windows-sys 0.61.2",
- "wry",
 ]
 
 [[package]]

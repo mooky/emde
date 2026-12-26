@@ -31,7 +31,7 @@ const INDEX_HTML: &[u8] = include_bytes!("../ui/dist/index.html");
 const APP_JS: &[u8] = include_bytes!("../ui/dist/app.js");
 const APP_CSS: &[u8] = include_bytes!("../ui/dist/app.css");
 const DIAGRAM_FONT: &[u8] = include_bytes!("../ui/dist/virgil.woff2");
-/// Embedded so the notices travel with a lone mdit.exe.
+/// Embedded so the notices travel with a lone emde.exe.
 const LICENSES: &str = concat!(include_str!("../licenses/Virgil-OFL.txt"), "\n\n", include_str!("../licenses/roughjs-MIT.txt"));
 
 fn message_box(title: &str, text: &str) {
@@ -64,9 +64,9 @@ fn main() {
 
     if wry::webview_version().is_err() {
         message_box(
-            "mdit",
+            "emde",
             "The Microsoft Edge WebView2 Runtime is required but was not found.\n\n\
-             Install the Evergreen runtime from:\nhttps://developer.microsoft.com/microsoft-edge/webview2/\n\nthen start mdit again.",
+             Install the Evergreen runtime from:\nhttps://developer.microsoft.com/microsoft-edge/webview2/\n\nthen start emde again.",
         );
         return;
     }
@@ -77,7 +77,7 @@ fn main() {
 
     let win_state = store::load_window_state();
     let window = WindowBuilder::new()
-        .with_title("mdit")
+        .with_title("emde")
         .with_inner_size(LogicalSize::new(win_state.w, win_state.h))
         .with_min_inner_size(LogicalSize::new(480.0, 320.0))
         .with_maximized(win_state.maximized)
@@ -92,7 +92,7 @@ fn main() {
     let h = host.clone();
     let p_dd = proxy.clone();
     let webview = WebViewBuilder::new_with_web_context(&mut ctx)
-        .with_custom_protocol("mdit".into(), |_id, req| {
+        .with_custom_protocol("emde".into(), |_id, req| {
             let path = req.uri().path().to_string();
             let (status, mime, body): (u16, &str, std::borrow::Cow<'static, [u8]>) = match path.as_str() {
                 "/" | "/index.html" => (200, "text/html; charset=utf-8", INDEX_HTML.into()),
@@ -117,7 +117,7 @@ fn main() {
                 .body(body)
                 .unwrap()
         })
-        .with_url("http://mdit.localhost/")
+        .with_url("http://emde.localhost/")
         .with_ipc_handler(move |req| h.handle(req.body()))
         .with_drag_drop_handler(move |ev| match ev {
             DragDropEvent::Drop { paths, .. } if !paths.is_empty() => {
@@ -133,7 +133,7 @@ fn main() {
     let webview = match webview {
         Ok(w) => w,
         Err(e) => {
-            message_box("mdit", &format!("Could not start the WebView2 editor surface:\n{e}"));
+            message_box("emde", &format!("Could not start the WebView2 editor surface:\n{e}"));
             return;
         }
     };
@@ -180,7 +180,7 @@ fn main() {
                     }
                     if !shown {
                         shown = true;
-                        if let Some(f) = std::env::var_os("MDIT_BENCH_OUT") {
+                        if let Some(f) = std::env::var_os("EMDE_BENCH_OUT") {
                             let _ = std::fs::write(f, format!("ready_ms={}", t0.elapsed().as_millis()));
                         }
                     }

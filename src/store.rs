@@ -3,13 +3,13 @@ use std::path::PathBuf;
 use tao::window::Window;
 
 pub fn data_dir() -> PathBuf {
-    // MDIT_DATA_DIR lets tests use an isolated profile.
-    let d = match std::env::var_os("MDIT_DATA_DIR") {
+    // EMDE_DATA_DIR lets tests use an isolated profile.
+    let d = match std::env::var_os("EMDE_DATA_DIR") {
         Some(p) => PathBuf::from(p),
         None => std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir)
-            .join("mdit"),
+            .join("emde"),
     };
     let _ = std::fs::create_dir_all(&d);
     d
@@ -54,7 +54,7 @@ pub fn save_window_state(win: &Window) {
 /// Atomic write: temp file in same directory, then rename over target.
 pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension(format!(
-        "{}.mdit-tmp",
+        "{}.emde-tmp",
         path.extension().and_then(|e| e.to_str()).unwrap_or("")
     ));
     std::fs::write(&tmp, data)?;
@@ -79,13 +79,13 @@ pub fn register_file_association(add: bool) -> i32 {
     let mut ok = true;
     if add {
         let cmd = format!("\"{exe}\" \"%1\"");
-        ok &= reg(&["add", r"HKCU\Software\Classes\mdit.markdown", "/ve", "/d", "Markdown Document", "/f"]);
-        ok &= reg(&["add", r"HKCU\Software\Classes\mdit.markdown\shell\open\command", "/ve", "/d", &cmd, "/f"]);
+        ok &= reg(&["add", r"HKCU\Software\Classes\emde.markdown", "/ve", "/d", "Markdown Document", "/f"]);
+        ok &= reg(&["add", r"HKCU\Software\Classes\emde.markdown\shell\open\command", "/ve", "/d", &cmd, "/f"]);
         for ext in [".md", ".markdown", ".mdown"] {
-            ok &= reg(&["add", &format!(r"HKCU\Software\Classes\{ext}"), "/ve", "/d", "mdit.markdown", "/f"]);
+            ok &= reg(&["add", &format!(r"HKCU\Software\Classes\{ext}"), "/ve", "/d", "emde.markdown", "/f"]);
         }
     } else {
-        reg(&["delete", r"HKCU\Software\Classes\mdit.markdown", "/f"]);
+        reg(&["delete", r"HKCU\Software\Classes\emde.markdown", "/f"]);
         for ext in [".md", ".markdown", ".mdown"] {
             reg(&["delete", &format!(r"HKCU\Software\Classes\{ext}"), "/f"]);
         }

@@ -1,4 +1,4 @@
-# mdit sample
+# emde sample
 
 Some *italic*, **bold**, ~~struck~~ and `inline code` with a [link](https://example.com).
 

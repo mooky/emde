@@ -63,7 +63,7 @@ export function imageUrl(src) {
     full = env.docDir.replace(/[\\/]+$/, '') + '\\' + s.replace(/^\.[\\/]/, '');
   }
   full = full.replace(/\//g, '\\');
-  return 'http://mdit.localhost/file/' + encodeURIComponent(full);
+  return 'http://emde.localhost/file/' + encodeURIComponent(full);
 }
 
 function splitRow(line) {

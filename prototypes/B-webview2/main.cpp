@@ -1,5 +1,5 @@
 // Prototype B: native Win32 shell + WebView2 (static loader), single <textarea> editor page.
-// Usage: mdit-b.exe file.md [--bench out.txt] [--udf userDataDir]
+// Usage: emde-b.exe file.md [--bench out.txt] [--udf userDataDir]
 #include <windows.h>
 #include <shellapi.h>
 #include <algorithm>
@@ -114,13 +114,13 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int) {
         else if (!wcscmp(argv[i], L"--udf") && i + 1 < argc) g_udf = argv[++i];
         else g_path = argv[i];
     }
-    if (g_udf.empty()) { wchar_t t[MAX_PATH]; GetTempPathW(MAX_PATH, t); g_udf = std::wstring(t) + L"mdit-b-udf"; }
+    if (g_udf.empty()) { wchar_t t[MAX_PATH]; GetTempPathW(MAX_PATH, t); g_udf = std::wstring(t) + L"emde-b-udf"; }
     if (!g_path.empty()) g_text = ReadUtf8File(g_path.c_str());
 
-    WNDCLASSW wc = {}; wc.lpfnWndProc = WndProc; wc.hInstance = hi; wc.lpszClassName = L"MditB";
+    WNDCLASSW wc = {}; wc.lpfnWndProc = WndProc; wc.hInstance = hi; wc.lpszClassName = L"EmdeB";
     wc.hCursor = LoadCursor(0, IDC_ARROW); wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     RegisterClassW(&wc);
-    g_hwnd = CreateWindowW(L"MditB", L"mdit B (Win32+WebView2)", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1000, 700, 0, 0, hi, 0);
+    g_hwnd = CreateWindowW(L"EmdeB", L"emde B (Win32+WebView2)", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1000, 700, 0, 0, hi, 0);
     ShowWindow(g_hwnd, g_bench.empty() ? SW_SHOW : SW_SHOWNOACTIVATE);
     UpdateWindow(g_hwnd);
 

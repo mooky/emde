@@ -9,7 +9,7 @@ use windows_sys::Win32::System::Pipes::{
 };
 use windows_sys::Win32::System::Threading::CreateMutexW;
 
-const PIPE: &str = r"\\.\pipe\mdit-single-instance-v1";
+const PIPE: &str = r"\\.\pipe\emde-single-instance-v1";
 
 pub struct Guard(#[allow(dead_code)] HANDLE);
 unsafe impl Send for Guard {}
@@ -25,7 +25,7 @@ fn wide(s: &str) -> Vec<u16> {
 
 pub fn acquire(paths: &[String]) -> Role {
     unsafe {
-        let h = CreateMutexW(std::ptr::null(), 0, wide("Local\\mdit-single-instance-v1").as_ptr());
+        let h = CreateMutexW(std::ptr::null(), 0, wide("Local\\emde-single-instance-v1").as_ptr());
         if !h.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
             CloseHandle(h);
             // Forward paths (possibly none: just focus) to the primary instance.

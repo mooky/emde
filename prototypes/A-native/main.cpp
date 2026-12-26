@@ -1,5 +1,5 @@
 // Prototype A: pure Win32 + RichEdit (Msftedit). No third-party deps.
-// Usage: mdit-a.exe file.md [--bench out.txt]
+// Usage: emde-a.exe file.md [--bench out.txt]
 #include <windows.h>
 #include <richedit.h>
 #include <shellapi.h>
@@ -87,10 +87,10 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int) {
         if (!wcscmp(argv[i], L"--bench") && i + 1 < argc) g_bench = argv[++i]; else path = argv[i];
     }
     LoadLibraryW(L"Msftedit.dll");
-    WNDCLASSW wc = {}; wc.lpfnWndProc = WndProc; wc.hInstance = hi; wc.lpszClassName = L"MditA";
+    WNDCLASSW wc = {}; wc.lpfnWndProc = WndProc; wc.hInstance = hi; wc.lpszClassName = L"EmdeA";
     wc.hCursor = LoadCursor(0, IDC_ARROW); wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     RegisterClassW(&wc);
-    HWND hwnd = CreateWindowW(L"MditA", L"mdit A (Win32+RichEdit)", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1000, 700, 0, 0, hi, 0);
+    HWND hwnd = CreateWindowW(L"EmdeA", L"emde A (Win32+RichEdit)", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1000, 700, 0, 0, hi, 0);
     g_edit = CreateWindowExW(0, MSFTEDIT_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_NOHIDESEL, 0, 0, 10, 10, hwnd, 0, hi, 0);
     SendMessageW(g_edit, EM_SETTEXTMODE, TM_PLAINTEXT, 0);
     SendMessageW(g_edit, EM_EXLIMITTEXT, 0, 0x7FFFFFF);

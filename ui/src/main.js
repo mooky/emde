@@ -204,7 +204,7 @@ function initTabs() {
 function updateTitle() {
   const t = S.active;
   if (!t) return;
-  send('set_title', { title: `${t.dirty ? '● ' : ''}${tabTitle(t)} — mdit` });
+  send('set_title', { title: `${t.dirty ? '● ' : ''}${tabTitle(t)} — emde` });
 }
 
 let wordTimer = 0;
@@ -924,4 +924,4 @@ function onKey(e) {
 init();
 
 // Test hook used by tools/ (CDP-driven verification); the page is local-only and CSP-locked.
-window.__mdit = { S, get view() { return view; }, openPath, newTab, saveTab, toggleSource, setFolder, setSidebar, sessionJson };
+window.__emde = { S, get view() { return view; }, openPath, newTab, saveTab, toggleSource, setFolder, setSidebar, sessionJson };

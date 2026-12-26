@@ -4,7 +4,7 @@ export async function connect(port = 9333, tries = 60) {
   for (let i = 0; i < tries; i++) {
     try {
       list = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
-      const page = list.find((t) => t.type === 'page' && t.url.includes('mdit.localhost'));
+      const page = list.find((t) => t.type === 'page' && t.url.includes('emde.localhost'));
       if (page) return open(page.webSocketDebuggerUrl);
     } catch {}
     await new Promise((r) => setTimeout(r, 250));

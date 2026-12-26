@@ -9,12 +9,12 @@ const [exe, file, runsArg] = process.argv.slice(2);
 const runs = +(runsArg || 5);
 const out = [];
 for (let i = 1; i <= runs; i++) {
-  const data = path.join(os.tmpdir(), 'mdit-bench-' + i);
+  const data = path.join(os.tmpdir(), 'emde-bench-' + i);
   fs.rmSync(data, { recursive: true, force: true });
-  const flag = path.join(os.tmpdir(), 'mdit-ready-' + i + '.txt');
+  const flag = path.join(os.tmpdir(), 'emde-ready-' + i + '.txt');
   fs.rmSync(flag, { force: true });
   const p = spawn(exe, [file], {
-    env: { ...process.env, MDIT_DATA_DIR: data, MDIT_BENCH_OUT: flag, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=9333' },
+    env: { ...process.env, EMDE_DATA_DIR: data, EMDE_BENCH_OUT: flag, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=9333' },
     stdio: 'ignore',
   });
   const t0 = Date.now();
@@ -25,14 +25,14 @@ for (let i = 1; i <= runs; i++) {
   const [procs, ws, priv] = execFileSync('pwsh', ['-NoProfile', '-Command', ps], { encoding: 'utf8' }).trim().split(' ');
   // typing latency: real key events through CDP into the focused editor
   const c = await connect();
-  await c.eval(`__mdit.view.focus(); __mdit.view.dispatch({selection:{anchor:__mdit.view.state.doc.length}})`);
+  await c.eval(`__emde.view.focus(); __emde.view.dispatch({selection:{anchor:__emde.view.state.doc.length}})`);
   const lat = [];
   for (let k = 0; k < 300; k++) {
     const t = performance.now();
     await c.send('Input.dispatchKeyEvent', { type: 'char', text: 'a' });
     lat.push(performance.now() - t);
   }
-  const n = await c.eval(`__mdit.view.state.doc.length`);
+  const n = await c.eval(`__emde.view.state.doc.length`);
   lat.sort((a, b) => a - b);
   const med = lat[150], p95 = lat[285];
   c.close();

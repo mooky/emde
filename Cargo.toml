@@ -1,5 +1,5 @@
 [package]
-name = "mdit"
+name = "emde"
 version = "0.1.0"
 edition = "2021"
 publish = false
