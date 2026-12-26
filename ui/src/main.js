@@ -561,6 +561,8 @@ function renderArticles() {
   for (const t of S.tabs) if (!t.path) card(articleTitle(null), headOf(t), t === S.active, () => activate(t));
 
   if (!S.folder) {
+    // Without a folder the open files are the articles.
+    for (const t of S.tabs) if (t.path) card(articleTitle(t.path), headOf(t), t === S.active, () => activate(t)).title = t.path;
     const b = el('button', 'primary', 'Open folder…');
     b.onclick = pickFolder;
     box.append(el('div', 'empty', 'No folder open.'), b);
