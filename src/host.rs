@@ -154,6 +154,60 @@ fn watch_folder(path: String, proxy: Proxy) {
     });
 }
 
+fn read_file(path: &str) -> Value {
+    match std::fs::read(path) {
+        Ok(b) => {
+            let t = String::from_utf8_lossy(&b);
+            let t = t.strip_prefix('\u{feff}').unwrap_or(&t).to_string();
+            json!({ "ok": true, "text": t, "mtime": mtime_ms(std::path::Path::new(path)) })
+        }
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+fn write_file(path: &str, text: &str) -> Value {
+    let p = std::path::PathBuf::from(path);
+    match store::write_atomic(&p, text.as_bytes()) {
+        Ok(_) => json!({ "ok": true, "mtime": mtime_ms(&p) }),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+fn stat(path: &str) -> Value {
+    let p = std::path::Path::new(path);
+    json!({ "mtime": mtime_ms(p), "exists": p.exists(), "isDir": p.is_dir() })
+}
+
+/// Folders and Markdown files directly under `path`, for the Files tree.
+fn list_dir(path: &str) -> Value {
+    let mut dirs = vec![];
+    let mut files = vec![];
+    if let Ok(rd) = std::fs::read_dir(path) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || SKIP_DIRS.contains(&name.as_str()) {
+                continue;
+            }
+            let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            if is_dir {
+                dirs.push(name);
+            } else if is_md_like(&name) {
+                files.push(name);
+            }
+        }
+    }
+    dirs.sort_by_key(|n| n.to_lowercase());
+    files.sort_by_key(|n| n.to_lowercase());
+    json!({ "dirs": dirs, "files": files })
+}
+
+/// Only web and mail links are handed to Windows.
+fn is_external_url(u: &str) -> bool {
+    let l = u.to_ascii_lowercase();
+    (l.starts_with("http://") || l.starts_with("https://") || l.starts_with("mailto:"))
+        && !u.contains(['\r', '\n', '"', ' '])
+}
+
 fn render_mermaid(src: &str, dark: bool) -> Result<String, String> {
     use merman::{MermaidEngine, Renderer, SourcePresentationConfig};
     let cfg = SourcePresentationConfig::from_value(json!({
@@ -228,45 +282,10 @@ impl Host {
                     }
                     json!(d.save_file().map(|p| p.to_string_lossy().to_string()))
                 }
-                "read_file" => match std::fs::read(s("path")) {
-                    Ok(b) => {
-                        let t = String::from_utf8_lossy(&b);
-                        let t = t.strip_prefix('\u{feff}').unwrap_or(&t).to_string();
-                        json!({ "ok": true, "text": t, "mtime": mtime_ms(std::path::Path::new(&s("path"))) })
-                    }
-                    Err(e) => json!({ "ok": false, "error": e.to_string() }),
-                },
-                "write_file" => {
-                    let p = std::path::PathBuf::from(s("path"));
-                    match store::write_atomic(&p, s("text").as_bytes()) {
-                        Ok(_) => json!({ "ok": true, "mtime": mtime_ms(&p) }),
-                        Err(e) => json!({ "ok": false, "error": e.to_string() }),
-                    }
-                }
-                "stat" => json!({ "mtime": mtime_ms(std::path::Path::new(&s("path"))), "exists": std::path::Path::new(&s("path")).exists(), "isDir": std::path::Path::new(&s("path")).is_dir() }),
-                "list_dir" => {
-                    let mut dirs = vec![];
-                    let mut files = vec![];
-                    if let Ok(rd) = std::fs::read_dir(s("path")) {
-                        for e in rd.flatten() {
-                            let name = e.file_name().to_string_lossy().to_string();
-                            if name.starts_with('.') || name == "node_modules" || name == "target" {
-                                continue;
-                            }
-                            let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
-                            if is_dir {
-                                dirs.push(name);
-                            } else if is_md_like(&name) {
-                                files.push(name);
-                            }
-                        }
-                    }
-                    dirs.sort_by_key(|n| n.to_lowercase());
-                    files.sort_by_key(|n| n.to_lowercase());
-                    json!({
-                        "dirs": dirs, "files": files
-                    })
-                }
+                "read_file" => read_file(&s("path")),
+                "write_file" => write_file(&s("path"), &s("text")),
+                "stat" => stat(&s("path")),
+                "list_dir" => list_dir(&s("path")),
                 "list_articles" => json!(list_articles(&s("path"))),
                 "watch_folder" => {
                     watch_folder(s("path"), this.proxy.clone());
@@ -278,10 +297,7 @@ impl Host {
                 },
                 "open_external" => {
                     let u = s("url");
-                    let l = u.to_ascii_lowercase();
-                    if (l.starts_with("http://") || l.starts_with("https://") || l.starts_with("mailto:"))
-                        && !u.contains(['\r', '\n', '"', ' '])
-                    {
+                    if is_external_url(&u) {
                         let _ = std::process::Command::new("rundll32")
                             .args(["url.dll,FileProtocolHandler", &u])
                             .spawn();
@@ -289,39 +305,21 @@ impl Host {
                     json!(null)
                 }
                 "session_save" => {
-                    let _ = store::write_atomic(&store::data_dir().join("session.json"), s("json").as_bytes());
+                    store::save_session(&store::data_dir(), &s("json"));
                     json!(null)
                 }
-                "session_load" => json!(std::fs::read_to_string(store::data_dir().join("session.json")).ok()),
+                "session_load" => json!(store::load_session(&store::data_dir())),
                 "recovery_write" => {
-                    let name = s("rid");
-                    if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !name.is_empty() {
-                        let _ = store::write_atomic(&store::recovery_dir().join(format!("{name}.md")), s("text").as_bytes());
-                    }
+                    store::write_recovery(&store::recovery_dir(), &s("rid"), &s("text"));
                     json!(null)
                 }
-                "recovery_read" => {
-                    let name = s("rid");
-                    if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-                        json!(std::fs::read_to_string(store::recovery_dir().join(format!("{name}.md"))).ok())
-                    } else {
-                        json!(null)
-                    }
-                }
+                "recovery_read" => json!(store::read_recovery(&store::recovery_dir(), &s("rid"))),
                 "recovery_gc" => {
                     let keep: Vec<String> = msg["keep"]
                         .as_array()
                         .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
                         .unwrap_or_default();
-                    if let Ok(rd) = std::fs::read_dir(store::recovery_dir()) {
-                        for e in rd.flatten() {
-                            let n = e.file_name().to_string_lossy().to_string();
-                            let stem = n.trim_end_matches(".md");
-                            if !keep.iter().any(|k| k == stem) {
-                                let _ = std::fs::remove_file(e.path());
-                            }
-                        }
-                    }
+                    store::gc_recovery(&store::recovery_dir(), &keep);
                     json!(null)
                 }
                 _ => json!({ "ok": false, "error": "unknown command" }),
@@ -330,5 +328,134 @@ impl Host {
                 this.reply(&id, result);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::TempDir;
+
+    fn s(p: &std::path::Path) -> &str {
+        p.to_str().unwrap()
+    }
+
+    #[test]
+    fn percent_decode_handles_escapes_and_leaves_malformed_ones() {
+        assert_eq!(percent_decode("C%3A%5Ca%20b.png"), r"C:\a b.png");
+        assert_eq!(percent_decode("caf%C3%A9"), "café");
+        assert_eq!(percent_decode("100%"), "100%");
+        assert_eq!(percent_decode("%zz%4"), "%zz%4");
+    }
+
+    #[test]
+    fn serve_local_image_serves_images_only() {
+        let t = TempDir::new();
+        let png = t.file("a b.PNG", b"img");
+        let enc = s(&png).replace(' ', "%20");
+        assert_eq!(serve_local_image(&enc), Some(("image/png", b"img".to_vec())));
+        assert_eq!(serve_local_image(s(&t.file("v.svg", "<svg/>"))).unwrap().0, "image/svg+xml");
+        assert_eq!(serve_local_image(s(&t.file("note.md", "x"))), None);
+        assert_eq!(serve_local_image(s(&t.file("noext", "x"))), None);
+        assert_eq!(serve_local_image(s(&t.path().join("missing.png"))), None);
+    }
+
+    #[test]
+    fn markdown_like_names() {
+        for yes in ["a.md", "A.MARKDOWN", "b.mdown", "c.mkd", "d.txt"] {
+            assert!(is_md_like(yes), "{yes}");
+        }
+        for no in ["a.mdx", "md", "a.md.bak", "a.png"] {
+            assert!(!is_md_like(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn read_file_strips_the_bom_and_reports_errors() {
+        let t = TempDir::new();
+        let r = read_file(s(&t.file("a.md", "\u{feff}hi\r\n")));
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["text"], "hi\r\n");
+        assert!(r["mtime"].as_f64().unwrap() > 0.0);
+        let missing = read_file(s(&t.path().join("none.md")));
+        assert_eq!(missing["ok"], false);
+        assert!(missing["error"].is_string());
+    }
+
+    #[test]
+    fn write_file_and_stat() {
+        let t = TempDir::new();
+        let p = t.path().join("a.md");
+        let w = write_file(s(&p), "body");
+        assert_eq!(w["ok"], true);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "body");
+        assert_eq!(stat(s(&p)), json!({ "mtime": w["mtime"], "exists": true, "isDir": false }));
+        assert_eq!(stat(s(t.path()))["isDir"], true);
+        assert_eq!(stat(s(&t.path().join("none"))), json!({ "mtime": 0.0, "exists": false, "isDir": false }));
+        assert_eq!(write_file(s(&t.path().join("no").join("a.md")), "x")["ok"], false);
+    }
+
+    #[test]
+    fn list_dir_sorts_and_filters() {
+        let t = TempDir::new();
+        for name in ["b.md", "A.txt", "pic.png", ".hidden.md", "Zed/x.md", "alpha/x.md", ".git/x.md", "node_modules/x.md", "target/x.md"] {
+            t.file(name, "x");
+        }
+        assert_eq!(list_dir(s(t.path())), json!({ "dirs": ["alpha", "Zed"], "files": ["A.txt", "b.md"] }));
+        assert_eq!(list_dir(s(&t.path().join("none"))), json!({ "dirs": [], "files": [] }));
+    }
+
+    #[test]
+    fn list_articles_is_recursive_filtered_and_depth_limited() {
+        let t = TempDir::new();
+        t.file("top.md", "\u{feff}# Top");
+        t.file("sub/deep.markdown", "deep");
+        t.file("1/2/3/4/5/6/7/8/ok.md", "x");
+        t.file("1/2/3/4/5/6/7/8/9/too-deep.md", "x");
+        for skipped in ["plain.txt", "pic.png", ".hidden/a.md", "node_modules/a.md", "target/a.md"] {
+            t.file(skipped, "x");
+        }
+        let list = list_articles(s(t.path()));
+        let mut names: Vec<String> = list
+            .iter()
+            .map(|a| std::path::Path::new(a["path"].as_str().unwrap()).file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["deep.markdown", "ok.md", "top.md"]);
+        let top = list.iter().find(|a| a["path"].as_str().unwrap().ends_with("top.md")).unwrap();
+        assert_eq!(top["head"], "# Top");
+        assert!(top["mtime"].as_f64().unwrap() > 0.0);
+    }
+
+    #[test]
+    fn read_head_is_limited_and_drops_a_split_character() {
+        let t = TempDir::new();
+        // The 2048th byte is the first half of a two-byte character.
+        let p = t.file("a.md", format!("{}é and more", "a".repeat(2047)));
+        assert_eq!(read_head(&p), "a".repeat(2047));
+        assert_eq!(read_head(&t.path().join("none.md")), "");
+    }
+
+    #[test]
+    fn only_web_and_mail_links_open_externally() {
+        for yes in ["http://example.com", "HTTPS://example.com/a?b=1", "mailto:a@example.com"] {
+            assert!(is_external_url(yes), "{yes}");
+        }
+        for no in [
+            "file:///C:/x.exe",
+            "javascript:alert(1)",
+            r"C:\Windows\System32\calc.exe",
+            "https://example.com/a b",
+            "https://example.com/\"x",
+            "https://example.com/\r\n",
+        ] {
+            assert!(!is_external_url(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn mermaid_renders_svg_or_reports_an_error() {
+        assert!(render_mermaid("flowchart TD\n  A-->B", false).unwrap().contains("<svg"));
+        assert!(render_mermaid("this is not a diagram", true).is_err());
     }
 }

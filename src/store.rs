@@ -1,16 +1,18 @@
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use tao::window::Window;
 
-pub fn data_dir() -> PathBuf {
-    // EMDE_DATA_DIR lets tests use an isolated profile.
-    let d = match std::env::var_os("EMDE_DATA_DIR") {
+/// EMDE_DATA_DIR (`custom`) lets tests use an isolated profile.
+fn resolve_data_dir(custom: Option<OsString>, local_app_data: Option<OsString>) -> PathBuf {
+    match custom {
         Some(p) => PathBuf::from(p),
-        None => std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir)
-            .join("emde"),
-    };
+        None => local_app_data.map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("emde"),
+    }
+}
+
+pub fn data_dir() -> PathBuf {
+    let d = resolve_data_dir(std::env::var_os("EMDE_DATA_DIR"), std::env::var_os("LOCALAPPDATA"));
     let _ = std::fs::create_dir_all(&d);
     d
 }
@@ -29,7 +31,11 @@ pub struct WindowState {
 }
 
 pub fn load_window_state() -> WindowState {
-    std::fs::read_to_string(data_dir().join("window.json"))
+    read_window_state(&data_dir())
+}
+
+fn read_window_state(dir: &Path) -> WindowState {
+    std::fs::read_to_string(dir.join("window.json"))
         .ok()
         .and_then(|s| serde_json::from_str::<WindowState>(&s).ok())
         .filter(|s| s.w >= 480.0 && s.h >= 320.0 && s.w < 10000.0 && s.h < 10000.0)
@@ -38,21 +44,28 @@ pub fn load_window_state() -> WindowState {
 
 pub fn save_window_state(win: &Window) {
     let maximized = win.is_maximized();
-    let old = load_window_state();
-    let (w, h) = if maximized {
-        (old.w, old.h)
-    } else {
+    let size = (!maximized).then(|| {
         let s = win.inner_size().to_logical::<f64>(win.scale_factor());
         (s.width, s.height)
-    };
+    });
+    write_window_state(&data_dir(), size);
+}
+
+/// `size` is None for a maximized window, which keeps the last restored size.
+fn write_window_state(dir: &Path, size: Option<(f64, f64)>) {
+    let maximized = size.is_none();
+    let (w, h) = size.unwrap_or_else(|| {
+        let old = read_window_state(dir);
+        (old.w, old.h)
+    });
     let _ = std::fs::write(
-        data_dir().join("window.json"),
+        dir.join("window.json"),
         serde_json::to_string(&WindowState { w, h, maximized }).unwrap(),
     );
 }
 
 /// Atomic write: temp file in same directory, then rename over target.
-pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension(format!(
         "{}.emde-tmp",
         path.extension().and_then(|e| e.to_str()).unwrap_or("")
@@ -62,6 +75,45 @@ pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> 
         let _ = std::fs::remove_file(&tmp);
         e
     })
+}
+
+pub fn save_session(dir: &Path, json: &str) {
+    let _ = write_atomic(&dir.join("session.json"), json.as_bytes());
+}
+
+pub fn load_session(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(dir.join("session.json")).ok()
+}
+
+/// Recovery ids become file names, so nothing that could leave the directory.
+fn is_safe_rid(rid: &str) -> bool {
+    rid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+pub fn write_recovery(dir: &Path, rid: &str, text: &str) {
+    if is_safe_rid(rid) && !rid.is_empty() {
+        let _ = write_atomic(&dir.join(format!("{rid}.md")), text.as_bytes());
+    }
+}
+
+pub fn read_recovery(dir: &Path, rid: &str) -> Option<String> {
+    if !is_safe_rid(rid) {
+        return None;
+    }
+    std::fs::read_to_string(dir.join(format!("{rid}.md"))).ok()
+}
+
+/// Remove recovery files whose id is not in `keep`.
+pub fn gc_recovery(dir: &Path, keep: &[String]) {
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            let stem = n.trim_end_matches(".md");
+            if !keep.iter().any(|k| k == stem) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
 }
 
 /// Per-user (HKCU) file association; no admin rights needed.
@@ -91,4 +143,118 @@ pub fn register_file_association(add: bool) -> i32 {
         }
     }
     if ok { 0 } else { 1 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::TempDir;
+
+    #[test]
+    fn data_dir_prefers_override_then_local_app_data_then_temp() {
+        let os = |s: &str| Some(OsString::from(s));
+        assert_eq!(resolve_data_dir(os(r"C:\custom"), os(r"C:\local")), PathBuf::from(r"C:\custom"));
+        assert_eq!(resolve_data_dir(None, os(r"C:\local")), Path::new(r"C:\local").join("emde"));
+        assert_eq!(resolve_data_dir(None, None), std::env::temp_dir().join("emde"));
+    }
+
+    fn size(s: WindowState) -> (f64, f64, bool) {
+        (s.w, s.h, s.maximized)
+    }
+
+    #[test]
+    fn window_state_defaults_when_missing_corrupt_or_out_of_range() {
+        let t = TempDir::new();
+        let default = (1000.0, 720.0, false);
+        assert_eq!(size(read_window_state(t.path())), default);
+        for bad in [
+            "not json",
+            r#"{"w":800}"#,
+            r#"{"w":479,"h":600,"maximized":false}"#,
+            r#"{"w":800,"h":319,"maximized":false}"#,
+            r#"{"w":10000,"h":600,"maximized":false}"#,
+            r#"{"w":800,"h":10000,"maximized":true}"#,
+        ] {
+            t.file("window.json", bad);
+            assert_eq!(size(read_window_state(t.path())), default, "{bad}");
+        }
+        t.file("window.json", r#"{"w":480,"h":320,"maximized":true}"#);
+        assert_eq!(size(read_window_state(t.path())), (480.0, 320.0, true));
+    }
+
+    #[test]
+    fn maximizing_keeps_the_last_restored_size() {
+        let t = TempDir::new();
+        write_window_state(t.path(), Some((800.0, 600.0)));
+        assert_eq!(size(read_window_state(t.path())), (800.0, 600.0, false));
+        write_window_state(t.path(), None);
+        assert_eq!(size(read_window_state(t.path())), (800.0, 600.0, true));
+    }
+
+    #[test]
+    fn write_atomic_creates_and_replaces_without_leaving_temp_files() {
+        let t = TempDir::new();
+        let p = t.path().join("note.md");
+        write_atomic(&p, b"one").unwrap();
+        write_atomic(&p, b"two").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"two");
+        let bare = t.path().join("noext");
+        write_atomic(&bare, b"x").unwrap();
+        assert_eq!(t.names(), ["noext", "note.md"]);
+    }
+
+    #[test]
+    fn write_atomic_cleans_up_when_the_target_cannot_be_replaced() {
+        let t = TempDir::new();
+        let p = t.path().join("folder.md");
+        std::fs::create_dir(&p).unwrap();
+        assert!(write_atomic(&p, b"x").is_err());
+        assert_eq!(t.names(), ["folder.md"]);
+        assert!(write_atomic(&t.path().join("missing").join("a.md"), b"x").is_err());
+    }
+
+    #[test]
+    fn session_round_trips() {
+        let t = TempDir::new();
+        assert_eq!(load_session(t.path()), None);
+        save_session(t.path(), r#"{"v":1}"#);
+        assert_eq!(load_session(t.path()).as_deref(), Some(r#"{"v":1}"#));
+        save_session(t.path(), r#"{"v":1,"tabs":[]}"#);
+        assert_eq!(load_session(t.path()).as_deref(), Some(r#"{"v":1,"tabs":[]}"#));
+    }
+
+    #[test]
+    fn recovery_round_trips() {
+        let t = TempDir::new();
+        write_recovery(t.path(), "ab12-CD", "unsaved");
+        assert_eq!(t.names(), ["ab12-CD.md"]);
+        assert_eq!(read_recovery(t.path(), "ab12-CD").as_deref(), Some("unsaved"));
+        assert_eq!(read_recovery(t.path(), "other"), None);
+    }
+
+    #[test]
+    fn recovery_ids_cannot_escape_the_directory() {
+        let t = TempDir::new();
+        let dir = t.path().join("recovery");
+        std::fs::create_dir(&dir).unwrap();
+        t.file("secret.md", "secret");
+        for rid in ["", r"..\secret", "../secret", "a.b", "C:x"] {
+            write_recovery(&dir, rid, "overwritten");
+            assert_eq!(read_recovery(&dir, rid), None, "{rid}");
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        assert_eq!(std::fs::read_to_string(t.path().join("secret.md")).unwrap(), "secret");
+    }
+
+    #[test]
+    fn recovery_gc_removes_only_ids_not_kept() {
+        let t = TempDir::new();
+        for name in ["keep.md", "drop.md", "drop.md.emde-tmp"] {
+            t.file(name, "x");
+        }
+        gc_recovery(t.path(), &["keep".to_string()]);
+        assert_eq!(t.names(), ["keep.md"]);
+        gc_recovery(t.path(), &[]);
+        assert!(t.names().is_empty());
+    }
 }

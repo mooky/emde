@@ -3,6 +3,9 @@ import { EditorView } from '@codemirror/view';
 import { baseExtensions, headings, modeComp } from './editor.js';
 import { env, refreshFx, revealFx, revealed, sourceMode } from './livepreview.js';
 import { previewText } from './preview.js';
+import {
+  IMG_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
+} from './logic.js';
 import { call, onHost, send } from './host.js';
 
 const $ = (id) => document.getElementById(id);
@@ -13,11 +16,6 @@ const el = (tag, cls, text) => {
   return e;
 };
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
-const MD_RE = /\.(md|markdown|mdown|mkd|txt)$/i;
-const IMG_RE = /\.(png|jpe?g|gif|webp|bmp|svg|avif|ico)$/i;
-const baseName = (p) => p.split(/[\\/]/).pop();
-const dirName = (p) => p.replace(/[\\/][^\\/]*$/, '');
-const normPath = (p) => p.replace(/\//g, '\\').toLowerCase();
 
 /* ---------- global state ---------- */
 const S = {
@@ -94,20 +92,6 @@ function makeTab({ id, path = null, text = '', eol = '\n', mtime = 0 }) {
 
 function tabTitle(t) {
   return t.path ? baseName(t.path) : 'Untitled';
-}
-
-/* Articles view title: "my-notes.md" -> "My Notes". Display only. */
-function articleTitle(path) {
-  if (!path) return 'Untitled';
-  const base = baseName(path).replace(/(?!^)\.[^.]*$/, '');
-  const words = base.replace(/[-_\s]+/g, ' ').trim();
-  return words ? words.replace(/(^| )(\p{Ll})/gu, (_, sp, c) => sp + c.toUpperCase()) : base;
-}
-
-// A hidden heading marker must not sit after the caret, or typing would land in front of it.
-function openCaret(doc, pos) {
-  const first = doc.line(1);
-  return pos === 0 && /^#{1,6} /.test(first.text) ? first.to : pos;
 }
 
 function snapshotActive() {
@@ -387,13 +371,7 @@ async function handlePaths(paths) {
 
 function insertImage(p) {
   const t = S.active;
-  let ref = p.replace(/\\/g, '/');
-  if (t?.path) {
-    const base = dirName(t.path).replace(/\\/g, '/').toLowerCase() + '/';
-    if (ref.toLowerCase().startsWith(base)) ref = ref.slice(base.length);
-  }
-  if (/[\s()]/.test(ref)) ref = `<${ref}>`;
-  const text = `![${baseName(p).replace(/\.[^.]+$/, '')}](${ref})`;
+  const text = imageMarkdown(p, t?.path);
   view.dispatch(view.state.update(view.state.replaceSelection(text), { userEvent: 'input.drop' }));
   view.focus();
 }
@@ -528,12 +506,9 @@ function followRenames(prev, list) {
   let moved = false;
   for (const t of S.tabs) {
     if (!t.path || !t.mtime) continue;
-    const key = normPath(t.path);
-    if (!was.has(key) || now.has(key)) continue;
-    const open = new Set(S.tabs.map((x) => x.path && normPath(x.path)));
-    const c = list.filter((f) => f.mtime === t.mtime && !was.has(normPath(f.path)) && !open.has(normPath(f.path)));
-    if (c.length !== 1) continue;
-    t.path = c[0].path;
+    const to = findRenamed(t, was, now, list, S.tabs.map((x) => x.path));
+    if (!to) continue;
+    t.path = to;
     if (t === S.active) env.docDir = dirName(t.path);
     moved = true;
   }
@@ -617,21 +592,8 @@ function renderArticles() {
   }
   if (!S.articles.length) box.append(el('div', 'empty', 'No Markdown files.'));
 
-  const root = normPath(S.folder).replace(/\\$/, '');
-  const groups = new Map();
-  for (const f of S.articles) {
-    const dir = dirName(f.path);
-    const rel = normPath(dir).length > root.length ? dir.slice(root.length + 1) : '';
-    if (!groups.has(rel)) groups.set(rel, []);
-    groups.get(rel).push({ ...f, title: articleTitle(f.path) });
-  }
-  const text = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
-  const byName = (a, b) => text(a.title, b.title) || text(a.path, b.path);
-  const newest = (g) => Math.max(...groups.get(g).map((f) => f.mtime));
-  const order = [...groups.keys()].sort((a, b) => (!a ? -1 : !b ? 1 : S.sort === 'modified' ? newest(b) - newest(a) : text(a, b)));
-  for (const rel of order) {
+  for (const [rel, files] of groupArticles(S.folder, S.articles, S.sort)) {
     if (rel) box.append(el('div', 'group', rel.replace(/\\/g, ' / ')));
-    const files = groups.get(rel).sort(S.sort === 'modified' ? (a, b) => b.mtime - a.mtime : byName);
     for (const f of files) {
       const on = normPath(f.path) === activePath;
       const t = open.get(normPath(f.path));
@@ -836,12 +798,8 @@ async function restoreSession() {
 function openLink(url) {
   if (/^(https?:|mailto:)/i.test(url)) send('open_external', { url });
   else if (S.active?.path && !/^[a-z][a-z0-9+.-]*:/i.test(url) && !url.startsWith('#')) {
-    let p = url.replace(/[?#].*$/, '');
-    try {
-      p = decodeURI(p);
-    } catch {}
-    const full = /^[a-zA-Z]:[\\/]/.test(p) ? p : dirName(S.active.path) + '\\' + p.replace(/\//g, '\\');
-    if (MD_RE.test(full)) openPath(full);
+    const full = linkedFile(url, S.active.path);
+    if (full) openPath(full);
   }
 }
 

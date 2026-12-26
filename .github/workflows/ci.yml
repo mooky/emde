@@ -23,6 +23,7 @@ jobs:
       # One command per step, so any failure fails the job.
       - run: npm ci
       - run: npm run build
+      - run: npm test
       # The Rust binary embeds ui/dist, so the UI build has to come first.
       - run: cargo build --locked
       - run: cargo test --locked
