@@ -5,6 +5,7 @@ import { env, refreshFx, revealFx, revealed, sourceMode } from './livepreview.js
 import { previewText } from './preview.js';
 import {
   IMG_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
+  tabScrollStep,
 } from './logic.js';
 import { call, onHost, send } from './host.js';
 
@@ -154,23 +155,47 @@ function renderTabs() {
   if (shownTab !== S.active) {
     shownTab = S.active;
     revealActiveTab();
-  } else updateTabFades();
+  } else updateTabOverflow();
 }
+
+const TAB_FADE = 24; // matches the fade and scroll padding in styles.css
 
 function revealActiveTab() {
+  updateTabOverflow(); // first, since showing the arrows narrows the strip
   $('tabs').querySelector('.tab.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  updateTabFades();
+  updateTabOverflow();
 }
 
-function updateTabFades() {
+// Arrows appear only when the tabs do not fit, and each is disabled at its end. aria-disabled, unlike
+// `disabled`, leaves keyboard focus on the button when it gets there.
+function updateTabOverflow() {
   const bar = $('tabs');
-  bar.classList.toggle('more-left', bar.scrollLeft > 1);
-  bar.classList.toggle('more-right', bar.scrollLeft < bar.scrollWidth - bar.clientWidth - 1);
+  const left = $('tabs-left');
+  const right = $('tabs-right');
+  // Would the tabs still overflow without the arrows taking up room?
+  const spare = left.offsetWidth + right.offsetWidth;
+  left.hidden = right.hidden = bar.scrollWidth - bar.clientWidth <= spare + 1;
+  const moreLeft = bar.scrollLeft > 1;
+  const moreRight = bar.scrollLeft < bar.scrollWidth - bar.clientWidth - 1;
+  bar.classList.toggle('more-left', moreLeft);
+  bar.classList.toggle('more-right', moreRight);
+  left.setAttribute('aria-disabled', String(!moreLeft));
+  right.setAttribute('aria-disabled', String(!moreRight));
+}
+
+function scrollTabs(dir) {
+  const bar = $('tabs');
+  const rects = [...bar.children].map((t) => t.getBoundingClientRect());
+  bar.scrollLeft += tabScrollStep(rects, bar.getBoundingClientRect(), dir, TAB_FADE);
 }
 
 function initTabs() {
   const bar = $('tabs');
-  bar.addEventListener('scroll', updateTabFades, { passive: true });
+  bar.addEventListener('scroll', updateTabOverflow, { passive: true });
+  for (const [id, dir] of [['tabs-left', -1], ['tabs-right', 1]]) {
+    $(id).onmousedown = (e) => e.preventDefault(); // keep the editor focused
+    $(id).onclick = () => scrollTabs(dir);
+  }
   // A vertical mouse wheel scrolls the strip sideways; horizontal and Ctrl (zoom) wheels are left alone.
   bar.addEventListener(
     'wheel',

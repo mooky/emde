@@ -25,7 +25,8 @@ button.primary { background: var(--accent); color: #fff; border-color: transpare
 body:not(.nosidebar) #side-toggle { background: var(--side-bg); }
 #side-toggle:hover, #side-toggle:focus-visible { opacity: 1; color: var(--fg); background: var(--hover); }
 
-#sidebar { width: 260px; max-width: 60vw; flex: none; position: relative; background: var(--side-bg); display: flex; flex-direction: column; min-width: 0; }
+/* The pane always leaves the tab bar room for a whole tab between its buttons. */
+#sidebar { width: 260px; max-width: min(60vw, 100vw - 280px); flex: none; position: relative; background: var(--side-bg); display: flex; flex-direction: column; min-width: 0; }
 body.nosidebar #sidebar { display: none; }
 #side-resize { position: absolute; top: 0; bottom: 0; right: 0; width: 5px; cursor: col-resize; touch-action: none; border-right: 1px solid var(--line); }
 #side-resize:hover, #side-resize.drag { border-right: 2px solid var(--border); }
@@ -65,8 +66,10 @@ body.nosidebar #sidebar { display: none; }
 #tabs.more-left { --fade-l: 24px; }
 #tabs.more-right { --fade-r: 24px; }
 body.nosidebar #tabbar { padding-left: 34px; }
-#new-tab { flex: none; width: 24px; height: 24px; padding: 0; display: flex; align-items: center; justify-content: center; border: none; border-radius: 6px; background: transparent; color: var(--muted); }
-#new-tab:hover, #new-tab:focus-visible { background: var(--hover); color: var(--fg); }
+.tab-btn { flex: none; width: 24px; height: 24px; padding: 0; display: flex; align-items: center; justify-content: center; border: none; border-radius: 6px; background: transparent; color: var(--muted); }
+.tab-btn:hover, .tab-btn:focus-visible { background: var(--hover); color: var(--fg); }
+.tab-btn[hidden] { display: none; }
+.tab-btn[aria-disabled="true"] { opacity: .35; cursor: default; background: transparent; color: var(--muted); }
 .tab { display: flex; align-items: center; gap: 6px; padding: 3px 6px 3px 10px; font-size: 12px; color: var(--muted); border-radius: 6px; cursor: pointer; white-space: nowrap; flex: 0 1 auto; min-width: 130px; max-width: 200px; }
 .tab .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tab:hover { background: var(--hover); }

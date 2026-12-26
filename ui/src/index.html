@@ -22,8 +22,14 @@
   </aside>
   <main id="main">
     <div id="tabbar">
+      <button id="tabs-left" class="tab-btn" type="button" title="Scroll tabs left" aria-label="Scroll tabs left" aria-controls="tabs" hidden>
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>
+      </button>
       <div id="tabs"></div>
-      <button id="new-tab" type="button" title="New file (Ctrl+N)" aria-label="New Markdown file">
+      <button id="tabs-right" class="tab-btn" type="button" title="Scroll tabs right" aria-label="Scroll tabs right" aria-controls="tabs" hidden>
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
+      </button>
+      <button id="new-tab" class="tab-btn" type="button" title="New file (Ctrl+N)" aria-label="New Markdown file">
         <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
       </button>
     </div>

@@ -68,3 +68,14 @@ export function groupArticles(folder, articles, sort) {
   const order = [...groups.keys()].sort((a, b) => (!a ? -1 : !b ? 1 : sort === 'modified' ? newest(b) - newest(a) : text(a, b)));
   return order.map((rel) => [rel, groups.get(rel).sort(sort === 'modified' ? (a, b) => b.mtime - a.mtime : byName)]);
 }
+
+// How far to scroll the tab strip to bring the next clipped tab on one side into view; 0 if there is none.
+// `tabs` and `strip` have `left` and `right` edges; `pad` keeps the tab clear of the strip's edge fade.
+export function tabScrollStep(tabs, strip, dir, pad) {
+  if (dir > 0) {
+    const t = tabs.find((t) => t.right > strip.right - pad + 1);
+    return t ? t.right - (strip.right - pad) : 0;
+  }
+  const t = tabs.findLast((t) => t.left < strip.left + pad - 1);
+  return t ? t.left - (strip.left + pad) : 0;
+}

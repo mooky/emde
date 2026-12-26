@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { Text } from '@codemirror/state';
 import {
   IMG_RE, MD_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
+  tabScrollStep,
 } from '../src/logic.js';
 
 test('path helpers', () => {
@@ -63,4 +64,15 @@ test('articles are grouped by folder and sorted', () => {
   const shape = (sort) => groupArticles('C:\\r\\', list, sort).map(([rel, files]) => [rel, files.map((x) => x.title)]);
   assert.deepEqual(shape('name'), [['', ['A2', 'A10']], ['a', ['Y']], ['b', ['X']]]);
   assert.deepEqual(shape('modified'), [['', ['A2', 'A10']], ['b', ['X']], ['a', ['Y']]]);
+});
+
+test('tab arrows step to the next clipped tab on each side', () => {
+  const strip = { left: 100, right: 400 };
+  const tabs = [-60, 70, 200, 330, 460].map((left) => ({ left, right: left + 128 }));
+  assert.equal(tabScrollStep(tabs, strip, 1, 24), 82);
+  assert.equal(tabScrollStep(tabs, strip, -1, 24), -54);
+  assert.equal(tabScrollStep(tabs.slice(2, 3), strip, 1, 24), 0);
+  assert.equal(tabScrollStep(tabs.slice(2, 3), strip, -1, 24), 0);
+  // A tab wider than the strip still moves.
+  assert.equal(tabScrollStep([{ left: 124, right: 500 }], strip, 1, 24), 124);
 });
