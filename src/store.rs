@@ -103,11 +103,15 @@ pub fn read_recovery(dir: &Path, rid: &str) -> Option<String> {
     std::fs::read_to_string(dir.join(format!("{rid}.md"))).ok()
 }
 
-/// Remove recovery files whose id is not in `keep`.
+/// Remove recovery files whose id is not in `keep`. Temp files are left alone:
+/// one may belong to a write running on another thread.
 pub fn gc_recovery(dir: &Path, keep: &[String]) {
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {
             let n = e.file_name().to_string_lossy().to_string();
+            if n.ends_with(".emde-tmp") {
+                continue;
+            }
             let stem = n.trim_end_matches(".md");
             if !keep.iter().any(|k| k == stem) {
                 let _ = std::fs::remove_file(e.path());
@@ -246,6 +250,29 @@ mod tests {
         assert_eq!(std::fs::read_to_string(t.path().join("secret.md")).unwrap(), "secret");
     }
 
+    /// On close the page sends the write and the cleanup together, on separate threads.
+    #[test]
+    fn recovery_gc_does_not_remove_a_write_in_progress() {
+        let t = TempDir::new();
+        let dir = t.path();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let text = "x".repeat(1 << 16);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    gc_recovery(dir, &["keep".to_string()]);
+                }
+            });
+            let lost = (0..500).find(|_| {
+                let _ = std::fs::remove_file(dir.join("keep.md"));
+                write_recovery(dir, "keep", &text);
+                read_recovery(dir, "keep").as_deref() != Some(text.as_str())
+            });
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(lost, None, "a recovery write was lost");
+        });
+    }
+
     #[test]
     fn recovery_gc_removes_only_ids_not_kept() {
         let t = TempDir::new();
@@ -253,8 +280,8 @@ mod tests {
             t.file(name, "x");
         }
         gc_recovery(t.path(), &["keep".to_string()]);
-        assert_eq!(t.names(), ["keep.md"]);
+        assert_eq!(t.names(), ["drop.md.emde-tmp", "keep.md"]);
         gc_recovery(t.path(), &[]);
-        assert!(t.names().is_empty());
+        assert_eq!(t.names(), ["drop.md.emde-tmp"]);
     }
 }
