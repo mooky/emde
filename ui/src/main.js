@@ -543,6 +543,17 @@ function renderArticles() {
     return r;
   };
 
+  let current = null;
+  // Restore the scroll position, then follow the active card only when it changes,
+  // so re-renders while typing don't move the list.
+  const settle = () => {
+    box.scrollTop = top;
+    if (current && S.shownArticle !== activePath && !box.hidden && S.sidebar) {
+      current.scrollIntoView({ block: 'nearest' });
+      S.shownArticle = activePath;
+    }
+  };
+
   if (S.folder) {
     const bar = el('div', 'sort');
     for (const [key, label] of [['name', 'Name'], ['modified', 'Modified']]) {
@@ -561,10 +572,18 @@ function renderArticles() {
   for (const t of S.tabs) if (!t.path) card(articleTitle(null), headOf(t), t === S.active, () => activate(t));
 
   if (!S.folder) {
+    // Without a folder the open files are the articles.
+    for (const t of S.tabs) {
+      if (!t.path) continue;
+      const r = card(articleTitle(t.path), headOf(t), t === S.active, () => activate(t));
+      r.title = t.path;
+      if (t === S.active) current = r;
+    }
+    const hint = box.querySelector('.card') ? 'Open a folder to see all articles' : 'No folder open.';
     const b = el('button', 'primary', 'Open folder…');
     b.onclick = pickFolder;
-    box.append(el('div', 'empty', 'No folder open.'), b);
-    return;
+    box.append(el('div', 'empty', hint), b);
+    return settle();
   }
   if (!S.articles.length) box.append(el('div', 'empty', 'No Markdown files.'));
 
@@ -580,7 +599,6 @@ function renderArticles() {
   const byName = (a, b) => text(a.title, b.title) || text(a.path, b.path);
   const newest = (g) => Math.max(...groups.get(g).map((f) => f.mtime));
   const order = [...groups.keys()].sort((a, b) => (!a ? -1 : !b ? 1 : S.sort === 'modified' ? newest(b) - newest(a) : text(a, b)));
-  let current = null;
   for (const rel of order) {
     if (rel) box.append(el('div', 'group', rel.replace(/\\/g, ' / ')));
     const files = groups.get(rel).sort(S.sort === 'modified' ? (a, b) => b.mtime - a.mtime : byName);
@@ -593,12 +611,7 @@ function renderArticles() {
       if (on) current = r;
     }
   }
-  box.scrollTop = top;
-  // Follow the active card only when it changes, so re-renders while typing don't move the list.
-  if (current && S.shownArticle !== activePath && !box.hidden && S.sidebar) {
-    current.scrollIntoView({ block: 'nearest' });
-    S.shownArticle = activePath;
-  }
+  settle();
 }
 
 function shortDate(ms) {
