@@ -21,7 +21,12 @@
     <div id="side-resize" title="Drag to resize"></div>
   </aside>
   <main id="main">
-    <div id="tabs" hidden></div>
+    <div id="tabbar">
+      <div id="tabs"></div>
+      <button id="new-tab" type="button" title="New file (Ctrl+N)" aria-label="New Markdown file">
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
+      </button>
+    </div>
     <div id="editor"></div>
     <div id="status">
       <span id="st-path"></span><span id="st-right"></span>
