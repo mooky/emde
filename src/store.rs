@@ -104,7 +104,7 @@ pub fn read_recovery(dir: &Path, rid: &str) -> Option<String> {
 }
 
 /// Remove recovery files whose id is not in `keep`. Temp files are left alone:
-/// one may belong to a write running on another thread.
+/// one may belong to a write that is still running.
 pub fn gc_recovery(dir: &Path, keep: &[String]) {
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {
@@ -252,7 +252,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(t.path().join("secret.md")).unwrap(), "secret");
     }
 
-    /// On close the page sends the write and the cleanup together, on separate threads.
+    /// A cleanup must not take the temp file from under a write.
     #[test]
     fn recovery_gc_does_not_remove_a_write_in_progress() {
         let t = TempDir::new();

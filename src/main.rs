@@ -1,11 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod host;
+mod session_end;
 mod single;
 mod store;
 #[cfg(test)]
 mod testutil;
 
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use tao::{
     dpi::LogicalSize,
@@ -98,6 +100,7 @@ fn main() {
         .with_visible(false)
         .build(&event_loop)
         .expect("window");
+    let window = Rc::new(window);
 
     let startup: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(paths));
     let host = host::Host::new(proxy.clone(), startup);
@@ -143,7 +146,7 @@ fn main() {
             DragDropEvent::Over { .. } => false,
             _ => false,
         })
-        .build(&window);
+        .build(window.as_ref());
     let webview = match webview {
         Ok(w) => w,
         Err(e) => {
@@ -151,6 +154,12 @@ fn main() {
             return;
         }
     };
+
+    let webview = Rc::new(webview);
+    let page = webview.clone();
+    session_end::watch(window.clone(), move || {
+        let _ = page.evaluate_script("window.__host.recv({type:'flush'})");
+    });
 
     // Safety net: never leave the window hidden if the page fails to report ready.
     let p = proxy.clone();

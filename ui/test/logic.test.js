@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Text } from '@codemirror/state';
+import { EditorState, Text } from '@codemirror/state';
 import {
   IMG_RE, MD_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
-  tabScrollStep,
+  restoreTabs, sessionData, tabScrollStep,
 } from '../src/logic.js';
 
 test('path helpers', () => {
@@ -75,4 +75,60 @@ test('tab arrows step to the next clipped tab on each side', () => {
   assert.equal(tabScrollStep(tabs.slice(2, 3), strip, -1, 24), 0);
   // A tab wider than the strip still moves.
   assert.equal(tabScrollStep([{ left: 124, right: 500 }], strip, 1, 24), 124);
+});
+
+// A tab as the app holds it; `saved` is the text on disk when it was last read or written.
+const openTab = (id, path, text, { saved = text, sel = 0, eol = '\n', mtime = path ? 5 : 0 } = {}) => {
+  const state = EditorState.create({ doc: text, selection: { anchor: sel } });
+  return { id, path, eol, mtime, state, savedDoc: EditorState.create({ doc: saved }).doc };
+};
+
+// Saves the tabs and reads them back against a fake disk, as a close and relaunch would.
+async function relaunch(tabs, active, disk, recovery) {
+  const session = JSON.parse(JSON.stringify(sessionData(tabs, active, { theme: 'dark' })));
+  assert.equal(session.theme, 'dark');
+  return restoreTabs(
+    session,
+    async (path) => (path in disk ? { ok: true, ...disk[path] } : { ok: false, error: 'not found' }),
+    async (id) => recovery[id] ?? null,
+  );
+}
+
+test('a session restores every tab in order with its unsaved text and the active tab', async () => {
+  const tabs = [
+    openTab('a', 'C:\\a.md', 'one\ntwo', { sel: 4, eol: '\r\n' }),
+    openTab('b', null, 'never saved'),
+    openTab('c', null, ''),
+    openTab('d', 'C:\\d.md', 'edited', { saved: 'old' }),
+  ];
+  const disk = { 'C:\\a.md': { text: 'one\r\ntwo', mtime: 5 }, 'C:\\d.md': { text: 'old', mtime: 5 } };
+  const { tabs: out, active } = await relaunch(tabs, tabs[2], disk, { b: 'never saved', d: 'edited' });
+  assert.deepEqual(
+    out.map((t) => [t.id, t.path, t.text, t.conflict]),
+    [['a', 'C:\\a.md', 'one\r\ntwo', false], ['b', null, 'never saved', false], ['c', null, '', false], ['d', 'C:\\d.md', 'edited', false]],
+  );
+  assert.equal(active, 2);
+  assert.deepEqual([out[0].sel, out[0].eol, out[3].savedText], [4, '\r\n', 'old']);
+});
+
+test('a missing file does not stop the other tabs being restored', async () => {
+  const tabs = [
+    openTab('gone', 'C:\\gone.md', 'x'),
+    openTab('moved', 'C:\\moved.md', 'kept', { saved: 'x' }),
+    openTab('here', 'C:\\here.md', 'h'),
+  ];
+  const disk = { 'C:\\here.md': { text: 'h', mtime: 5 } };
+  const { tabs: out, active } = await relaunch(tabs, tabs[2], disk, { moved: 'kept' });
+  assert.deepEqual(out.map((t) => [t.id, t.path, t.text]), [['moved', null, 'kept'], ['here', 'C:\\here.md', 'h']]);
+  assert.equal(active, 1);
+  assert.equal((await relaunch(tabs, tabs[0], disk, {})).active, -1);
+});
+
+test('a file changed on disk under unsaved text stays in conflict across relaunches', async () => {
+  const tabs = [openTab('a', 'C:\\a.md', 'mine', { saved: 'x' })];
+  const disk = { 'C:\\a.md': { text: 'theirs', mtime: 9 } };
+  const [first] = (await relaunch(tabs, tabs[0], disk, { a: 'mine' })).tabs;
+  assert.deepEqual([first.conflict, first.mtime], [true, 5]);
+  const again = [openTab('a', first.path, first.text, { saved: first.savedText, mtime: first.mtime })];
+  assert.equal((await relaunch(again, again[0], disk, { a: 'mine' })).tabs[0].conflict, true);
 });
