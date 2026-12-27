@@ -16,7 +16,9 @@ windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Syst
 
 [profile.release]
 opt-level = "s"
-lto = "thin"
+# Cross-crate LTO made the last compile step take minutes, long enough to look hung.
+# It saved about 1.6 MB and made no measurable difference to diagram rendering.
+lto = false
 codegen-units = 16
 strip = true
 
