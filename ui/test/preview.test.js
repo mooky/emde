@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { previewText } from '../src/preview.js';
 
-test('skips frontmatter, comments, rules, link definitions and fences', () => {
+test('skips frontmatter, comments, rules, link definitions and fence markers', () => {
   const src = '---\r\ntitle: T\r\n---\r\n<!-- note -->\r\n\r\n***\r\n[a]: http://x\r\n```js\r\ncode()\r\n```\r\nBody text.';
-  assert.equal(previewText(src), 'Body text.');
+  assert.equal(previewText(src), 'code() Body text.');
 });
 
 test('strips inline Markdown', () => {
@@ -19,8 +19,8 @@ test('strips HTML tags but keeps a lone angle bracket and fenced code', () => {
   assert.equal(previewText('```\n<div>\n```'), '<div>');
 });
 
-test('prefers body, then headings, then code and table text', () => {
-  assert.equal(previewText('# Title\n\nBody'), 'Body');
+test('keeps headings, body and table text in document order', () => {
+  assert.equal(previewText('# Title\n\nBody'), 'Title Body');
   assert.equal(previewText('# Title #\n## Sub'), 'Title Sub');
   assert.equal(previewText('| a | b |\n|---|:-:|\n| 1 | 2 |'), 'a b 1 2');
   assert.equal(previewText(''), '');
@@ -53,4 +53,11 @@ test('keeps unknown tags such as generics', () => {
   assert.equal(previewText('# Vec<Vec<T>>'), 'Vec<Vec<T>>');
   assert.equal(previewText('| HashMap<K, V> |\n|---|'), 'HashMap<K, V>');
   assert.equal(previewText('<b>Option<T></b>'), 'Option<T>');
+});
+
+test('starts with the first line of the content, whatever kind of block it is', () => {
+  assert.equal(previewText('# First line\n\nBody'), 'First line Body');
+  assert.equal(previewText('---\ntitle: T\n---\n## First line\nBody'), 'First line Body');
+  assert.equal(previewText('```\nfirst()\n```\nBody'), 'first() Body');
+  assert.equal(previewText('| First | line |\n|---|---|\n\nBody'), 'First line Body');
 });

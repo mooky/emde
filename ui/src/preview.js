@@ -32,24 +32,26 @@ const TAG = new RegExp(
   'gim',
 );
 
-// Body text, skipping frontmatter, fences, comments, rules and tables.
-// Headings are used only when there is nothing else (the card already has a title),
-// and code or table text only when there are no headings either.
+// The text of headings, body, tables and code in document order,
+// skipping frontmatter, comments, rules and link definitions.
 export function previewText(src, max = 200) {
   const text = src
     .replace(/^---\r?\n[\s\S]*?\r?\n(---|\.\.\.)[ \t]*(\r?\n|$)/, '')
     .replace(/(?<!(?<!\\)(?:\\\\)*\\)<!--[\s\S]*?(-->|$)/g, '')
     .replace(TAG, (_, fenced) => fenced || '');
-  const body = [];
-  const heads = [];
-  const rest = [];
+  const out = [];
   let fence = '';
   let length = 0;
+  const add = (s) => {
+    out.push(s);
+    length += s.length;
+  };
   for (const raw of text.split(/\r?\n/)) {
+    if (length >= max) break;
     const f = /^\s{0,3}(`{3,}|~{3,})/.exec(raw);
     if (fence) {
       if (f && f[1].startsWith(fence)) fence = '';
-      else if (raw.trim()) rest.push(raw.trim());
+      else if (raw.trim()) add(raw.trim());
       continue;
     }
     if (f) {
@@ -59,20 +61,14 @@ export function previewText(src, max = 200) {
     const line = hide(raw);
     if (/^\s*\|/.test(line)) {
       const cells = line.split('|').map((c) => plain(c)).filter((c) => !/^:?-*:?$/.test(c));
-      if (cells.length) rest.push(cells.join(' '));
+      if (cells.length) add(cells.join(' '));
       continue;
     }
     // Blank, rule or setext underline, link definition.
     if (/^\s*$|^\s*([-=*_]\s*){3,}$|^\s*[-=]+\s*$|^\s*\[[^\]]+\]:\s/.test(line)) continue;
     const h = /^\s{0,3}#{1,6}(\s+|$)/.exec(line);
     const s = plain(h ? line.slice(h[0].length).replace(/\s+#+\s*$/, '') : line);
-    if (!s) continue;
-    if (h) heads.push(s);
-    else {
-      body.push(s);
-      length += s.length;
-      if (length >= max) break;
-    }
+    if (s) add(s);
   }
-  return (body.length ? body : heads.length ? heads : rest).join(' ').slice(0, max);
+  return out.join(' ').slice(0, max);
 }
