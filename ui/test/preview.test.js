@@ -48,8 +48,9 @@ test('keeps backslashes in code', () => {
   assert.equal(previewText('```\n\\*x\\*\n```'), '\\*x\\*');
 });
 
-// Known bug, tracked separately.
-
-test('keeps unknown tags such as generics', { todo: 'the per-line pass strips any <name>' }, () => {
+test('keeps unknown tags such as generics', () => {
   assert.equal(previewText('Use Vec<T> here'), 'Use Vec<T> here');
+  assert.equal(previewText('# Vec<Vec<T>>'), 'Vec<Vec<T>>');
+  assert.equal(previewText('| HashMap<K, V> |\n|---|'), 'HashMap<K, V>');
+  assert.equal(previewText('<b>Option<T></b>'), 'Option<T>');
 });
