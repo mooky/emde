@@ -137,6 +137,8 @@ pub fn register_file_association(add: bool) -> i32 {
         let cmd = format!("\"{exe}\" \"%1\"");
         ok &= reg(&["add", r"HKCU\Software\Classes\emde.markdown", "/ve", "/d", "Markdown Document", "/f"]);
         ok &= reg(&["add", r"HKCU\Software\Classes\emde.markdown\shell\open\command", "/ve", "/d", &cmd, "/f"]);
+        let icon = format!("\"{exe}\",0");
+        ok &= reg(&["add", r"HKCU\Software\Classes\emde.markdown\DefaultIcon", "/ve", "/d", &icon, "/f"]);
         for ext in [".md", ".markdown", ".mdown"] {
             ok &= reg(&["add", &format!(r"HKCU\Software\Classes\{ext}"), "/ve", "/d", "emde.markdown", "/f"]);
         }

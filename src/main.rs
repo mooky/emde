@@ -11,7 +11,8 @@ use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
-    window::{Theme, WindowBuilder},
+    platform::windows::{IconExtWindows, WindowBuilderExtWindows},
+    window::{Icon, Theme, WindowBuilder},
 };
 use wry::{DragDropEvent, WebContext, WebViewBuilder, WebViewExtWindows};
 
@@ -33,6 +34,8 @@ const INDEX_HTML: &[u8] = include_bytes!("../ui/dist/index.html");
 const APP_JS: &[u8] = include_bytes!("../ui/dist/app.js");
 const APP_CSS: &[u8] = include_bytes!("../ui/dist/app.css");
 const DIAGRAM_FONT: &[u8] = include_bytes!("../ui/dist/virgil.woff2");
+/// Resource id of the application icon that build.rs embeds.
+const ICON_ID: u16 = 1;
 /// Embedded so the notices travel with a lone emde.exe.
 const LICENSES: &str = concat!(include_str!("../licenses/Virgil-OFL.txt"), "\n\n", include_str!("../licenses/roughjs-MIT.txt"));
 
@@ -40,6 +43,12 @@ fn message_box(title: &str, text: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
     let w = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
     unsafe { MessageBoxW(std::ptr::null_mut(), w(text).as_ptr(), w(title).as_ptr(), MB_OK | MB_ICONERROR) };
+}
+
+/// The embedded icon at the size Windows wants for `metric` (SM_CXSMICON or SM_CXICON).
+fn app_icon(metric: i32) -> Option<Icon> {
+    let px = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(metric) } as u32;
+    Icon::from_resource(ICON_ID, Some((px, px).into())).ok()
 }
 
 fn main() {
@@ -78,8 +87,11 @@ fn main() {
     single::listen(proxy.clone());
 
     let win_state = store::load_window_state();
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SM_CXICON, SM_CXSMICON};
     let window = WindowBuilder::new()
         .with_title("emde")
+        .with_window_icon(app_icon(SM_CXSMICON))
+        .with_taskbar_icon(app_icon(SM_CXICON))
         .with_inner_size(LogicalSize::new(win_state.w, win_state.h))
         .with_min_inner_size(LogicalSize::new(480.0, 320.0))
         .with_maximized(win_state.maximized)
