@@ -35,10 +35,12 @@ echo BUILD FAILED at step: %STEP% (exit code %CODE%)
 
 :end
 popd
-rem Explorer starts a double-clicked script as cmd /c ""path" ", with a trailing
-rem space. Pause only then, so the window stays open long enough to be read.
+rem Explorer starts a double-clicked script as cmd /c ""path" ", ending in quote,
+rem space, quote. Pause only then, so the window stays open long enough to be read.
+rem The path itself is not matched: one containing = would break the substitution.
 setlocal EnableDelayedExpansion
-set "LINE=!cmdcmdline:"=!"
-if not "!LINE:/c %~f0 =!"=="!LINE!" pause
+set "TAIL=!cmdcmdline:~-3!"
+set "TAIL=!TAIL:"=Q!"
+if "!TAIL!"=="Q Q" pause
 endlocal
 exit /b %CODE%
