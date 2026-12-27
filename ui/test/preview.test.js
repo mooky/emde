@@ -31,11 +31,14 @@ test('truncates to the maximum length', () => {
   assert.equal(previewText('x'.repeat(300)).length, 200);
 });
 
-// Known bugs, left alone because this change is tests only.
+// Known bug, left alone because this change is tests only.
 test('keeps escaped asterisks', { todo: 'emphasis is stripped before escapes are resolved' }, () => {
   assert.equal(previewText('\\*kept\\*'), '*kept*');
 });
 
-test('keeps unknown tags such as generics', { todo: 'the per-line pass strips any <name>' }, () => {
+test('keeps unknown tags such as generics', () => {
   assert.equal(previewText('Use Vec<T> here'), 'Use Vec<T> here');
+  assert.equal(previewText('# Vec<Vec<T>>'), 'Vec<Vec<T>>');
+  assert.equal(previewText('| HashMap<K, V> |\n|---|'), 'HashMap<K, V>');
+  assert.equal(previewText('<b>Option<T></b>'), 'Option<T>');
 });
