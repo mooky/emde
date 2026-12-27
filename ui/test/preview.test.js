@@ -31,9 +31,21 @@ test('truncates to the maximum length', () => {
   assert.equal(previewText('x'.repeat(300)).length, 200);
 });
 
-// Known bug, left alone because this change is tests only.
-test('keeps escaped asterisks', { todo: 'emphasis is stripped before escapes are resolved' }, () => {
+test('shows escaped characters without the backslash and does not treat them as markup', () => {
   assert.equal(previewText('\\*kept\\*'), '*kept*');
+  assert.equal(previewText('\\_a\\_ \\*\\*b\\*\\* \\~\\~c\\~\\~ \\`d\\`'), '_a_ **b** ~~c~~ `d`');
+  assert.equal(previewText('\\[not](a link) \\<br> \\<!-- shown -->'), '[not](a link) <br> <!-- shown -->');
+  assert.equal(previewText('\\- not a list'), '- not a list');
+  assert.equal(previewText('\\*\\*\\*'), '***');
+  assert.equal(previewText('\\"q\\" \\$5 a\\\\b C:\\new'), '"q" $5 a\\b C:\\new');
+  assert.equal(previewText('*a \\* b*'), 'a * b');
+  assert.equal(previewText('| a \\| b |\n|---|'), 'a | b');
+  assert.equal(previewText('\\\\<br>x'), '\\x');
+});
+
+test('keeps backslashes in code', () => {
+  assert.equal(previewText('`\\*` and ``a\\`b`` and `C:\\`'), '\\* and a\\b and C:\\');
+  assert.equal(previewText('```\n\\*x\\*\n```'), '\\*x\\*');
 });
 
 test('keeps unknown tags such as generics', () => {
