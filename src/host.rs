@@ -1,7 +1,8 @@
 //! IPC command handling between the editor surface (JS) and native code.
 use crate::{store, Proxy, UserEvent};
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
@@ -114,6 +115,34 @@ fn read_head(p: &std::path::Path) -> String {
 }
 
 static WATCH_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Set once the page has written its session, for the sign-out wait.
+pub static FLUSHED: AtomicBool = AtomicBool::new(false);
+
+/// The commands that save state. They run on the calling thread, so they finish in the order sent
+/// and an `exit_now` or `flushed` that follows them means the files are on disk.
+fn save_state(data_dir: &Path, cmd: &str, msg: &Value) -> bool {
+    let s = |k: &str| msg[k].as_str().unwrap_or("");
+    let recovery = || {
+        let d = data_dir.join("recovery");
+        let _ = std::fs::create_dir_all(&d);
+        d
+    };
+    match cmd {
+        "session_save" => store::save_session(data_dir, s("json")),
+        "recovery_write" => store::write_recovery(&recovery(), s("rid"), s("text")),
+        "recovery_gc" => {
+            let keep: Vec<String> = msg["keep"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                .unwrap_or_default();
+            store::gc_recovery(&recovery(), &keep);
+        }
+        "flushed" => FLUSHED.store(true, Ordering::SeqCst),
+        _ => return false,
+    }
+    true
+}
 
 /// Tell the page when anything under the open folder changes. A newer call replaces the watch.
 fn watch_folder(path: String, proxy: Proxy) {
@@ -238,7 +267,10 @@ impl Host {
         let Ok(msg) = serde_json::from_str::<Value>(body) else { return };
         let this = self.clone();
         let cmd = msg["cmd"].as_str().unwrap_or("").to_string();
-        // Each command runs on its own thread so slow I/O or dialogs never block the UI loop.
+        if save_state(&store::data_dir(), &cmd, &msg) {
+            return;
+        }
+        // Each other command runs on its own thread so slow I/O or dialogs never block the UI loop.
         std::thread::spawn(move || {
             let id = msg["id"].clone();
             let s = |k: &str| msg[k].as_str().unwrap_or("").to_string();
@@ -304,24 +336,8 @@ impl Host {
                     }
                     json!(null)
                 }
-                "session_save" => {
-                    store::save_session(&store::data_dir(), &s("json"));
-                    json!(null)
-                }
                 "session_load" => json!(store::load_session(&store::data_dir())),
-                "recovery_write" => {
-                    store::write_recovery(&store::recovery_dir(), &s("rid"), &s("text"));
-                    json!(null)
-                }
                 "recovery_read" => json!(store::read_recovery(&store::recovery_dir(), &s("rid"))),
-                "recovery_gc" => {
-                    let keep: Vec<String> = msg["keep"]
-                        .as_array()
-                        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
-                        .unwrap_or_default();
-                    store::gc_recovery(&store::recovery_dir(), &keep);
-                    json!(null)
-                }
                 _ => json!({ "ok": false, "error": "unknown command" }),
             };
             if !id.is_null() {
@@ -338,6 +354,20 @@ mod tests {
 
     fn s(p: &std::path::Path) -> &str {
         p.to_str().unwrap()
+    }
+
+    /// No waiting or joining: each file must be there as soon as the call returns.
+    #[test]
+    fn state_is_saved_before_the_next_command_is_read() {
+        let t = TempDir::new();
+        let recovery = t.path().join("recovery");
+        assert!(save_state(t.path(), "recovery_write", &json!({ "rid": "a1", "text": "unsaved" })));
+        assert_eq!(store::read_recovery(&recovery, "a1").as_deref(), Some("unsaved"));
+        assert!(save_state(t.path(), "session_save", &json!({ "json": "{}" })));
+        assert_eq!(store::load_session(t.path()).as_deref(), Some("{}"));
+        assert!(save_state(t.path(), "recovery_gc", &json!({ "keep": [] })));
+        assert_eq!(store::read_recovery(&recovery, "a1"), None);
+        assert!(!save_state(t.path(), "read_file", &json!({})));
     }
 
     #[test]

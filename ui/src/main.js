@@ -5,7 +5,7 @@ import { env, refreshFx, revealFx, revealed, sourceMode } from './livepreview.js
 import { previewText } from './preview.js';
 import {
   IMG_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
-  tabScrollStep,
+  restoreTabs, sessionData, tabIsDirty, tabScrollStep,
 } from './logic.js';
 import { call, onHost, send } from './host.js';
 
@@ -77,10 +77,7 @@ function ask(text, buttons) {
 /* ---------- tabs ---------- */
 const activeTab = () => S.active;
 const docOf = (t) => (t === S.active ? view.state.doc : t.state.doc);
-const isDirty = (t) => {
-  const d = docOf(t);
-  return t.path ? !d.eq(t.savedDoc) : d.length > 0;
-};
+const isDirty = (t) => tabIsDirty(t.path, docOf(t), t.savedDoc);
 
 function makeState(text) {
   return EditorState.create({ doc: text, extensions: baseExtensions({ onChange, source: S.source }) });
@@ -743,31 +740,30 @@ function scheduleSession() {
 }
 function sessionJson() {
   snapshotActive();
-  return JSON.stringify({
-    v: 1,
-    tabs: S.tabs.map((t) => ({
-      id: t.id,
-      path: t.path,
-      eol: t.eol,
-      mtime: t.mtime,
-      dirty: isDirty(t),
-      sel: (t === S.active ? view.state : t.state).selection.main.head,
-    })),
-    active: S.tabs.indexOf(S.active),
-    folder: S.folder,
-    sidebar: S.sidebar,
-    sideMode: S.sideMode,
-    theme: S.theme,
-    sideWidth: S.sideWidth,
-    sort: S.sort,
-    source: S.source,
-    autosave: S.autosave,
-    expanded: [...S.expanded],
-  });
+  return JSON.stringify(
+    sessionData(S.tabs, S.active, {
+      folder: S.folder,
+      sidebar: S.sidebar,
+      sideMode: S.sideMode,
+      theme: S.theme,
+      sideWidth: S.sideWidth,
+      sort: S.sort,
+      source: S.source,
+      autosave: S.autosave,
+      expanded: [...S.expanded],
+    }),
+  );
 }
 function saveSession() {
   send('session_save', { json: sessionJson() });
   send('recovery_gc', { keep: S.tabs.filter(isDirty).map((t) => t.id) });
+}
+
+// Write everything now, before the window closes or Windows signs out. The native side handles these
+// messages in order, so whatever it is told afterwards arrives once the files are on disk.
+function flushState() {
+  for (const t of S.tabs) writeRecovery(t);
+  saveSession();
 }
 
 async function restoreSession() {
@@ -786,32 +782,21 @@ async function restoreSession() {
   S.sort = s.sort === 'modified' ? 'modified' : 'name';
   S.theme = THEMES.includes(s.theme) ? s.theme : 'system';
   if (Number.isFinite(s.sideWidth)) S.sideWidth = s.sideWidth;
-  let activeTabObj = null;
-  for (let i = 0; i < (s.tabs || []).length; i++) {
-    const x = s.tabs[i];
-    let t = null;
-    const rec = x.dirty ? await call('recovery_read', { rid: x.id }) : null;
-    if (x.path) {
-      const r = await call('read_file', { path: x.path });
-      if (r.ok) {
-        t = makeTab({ id: x.id, path: x.path, text: rec ?? r.text, eol: r.text.includes('\r\n') ? '\r\n' : '\n', mtime: r.mtime });
-        t.savedDoc = makeState(r.text).doc;
-        t.dirty = isDirty(t);
-        if (t.dirty && x.mtime && r.mtime !== x.mtime) t.conflict = true;
-      } else if (rec != null) {
-        t = makeTab({ id: x.id, path: null, text: rec });
-      }
-    } else if (rec != null) {
-      t = makeTab({ id: x.id, text: rec });
-    }
-    if (!t) continue;
-    t.state = t.state.update({ selection: { anchor: openCaret(t.state.doc, Math.min(x.sel || 0, t.state.doc.length)) } }).state;
+  const { tabs, active } = await restoreTabs(
+    s,
+    (path) => call('read_file', { path }),
+    (rid) => call('recovery_read', { rid }),
+  );
+  for (const x of tabs) {
+    const t = makeTab(x);
+    if (x.path) t.savedDoc = makeState(x.savedText).doc;
+    t.conflict = x.conflict;
+    t.state = t.state.update({ selection: { anchor: openCaret(t.state.doc, Math.min(x.sel, t.state.doc.length)) } }).state;
     t.dirty = isDirty(t);
     S.tabs.push(t);
-    if (i === s.active) activeTabObj = t;
   }
   if (S.tabs.length) {
-    const t = activeTabObj || S.tabs[0];
+    const t = S.tabs[active] || S.tabs[0];
     S.active = t;
     env.docDir = t.path ? dirName(t.path) : '';
     view.setState(t.state);
@@ -876,9 +861,11 @@ async function init() {
     if (m.type === 'open_paths') handlePaths(m.paths);
     else if (m.type === 'fs_changed') refreshFolder();
     else if (m.type === 'flush_and_exit') {
-      for (const t of S.tabs) if (isDirty(t)) send('recovery_write', { rid: t.id, text: docOf(t).toString() });
-      saveSession();
-      setTimeout(() => send('exit_now'), 60);
+      flushState();
+      send('exit_now');
+    } else if (m.type === 'flush') {
+      flushState();
+      send('flushed');
     }
   });
 

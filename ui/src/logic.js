@@ -79,3 +79,54 @@ export function tabScrollStep(tabs, strip, dir, pad) {
   const t = tabs.findLast((t) => t.left < strip.left + pad - 1);
   return t ? t.left - (strip.left + pad) : 0;
 }
+
+export const tabIsDirty = (path, doc, savedDoc) => (path ? !doc.eq(savedDoc) : doc.length > 0);
+
+// The session as saved to disk. Each tab's `state` must be current; unsaved text goes to recovery files.
+export function sessionData(tabs, active, settings) {
+  return {
+    v: 1,
+    tabs: tabs.map((t) => ({
+      id: t.id,
+      path: t.path,
+      eol: t.eol,
+      mtime: t.mtime,
+      dirty: tabIsDirty(t.path, t.state.doc, t.savedDoc),
+      sel: t.state.selection.main.head,
+    })),
+    active: tabs.indexOf(active),
+    ...settings,
+  };
+}
+
+// The tabs to reopen from a saved session, in order, and the index of the active one (-1 if it is gone).
+// `readFile` and `readRecovery` are the native calls.
+export async function restoreTabs(session, readFile, readRecovery) {
+  const tabs = [];
+  let active = -1;
+  for (const [i, x] of (session.tabs || []).entries()) {
+    const rec = x.dirty ? await readRecovery(x.id) : null;
+    const r = x.path ? await readFile(x.path) : null;
+    const tab = { id: x.id, path: null, text: rec, savedText: '', eol: '\n', mtime: 0, conflict: false, sel: x.sel || 0 };
+    if (r?.ok) {
+      const disk = r.text.replace(/\r\n?/g, '\n');
+      // Changed on disk under unsaved text: keep the old mtime, so that saving asks before overwriting.
+      const conflict = rec != null && !!x.mtime && r.mtime !== x.mtime && rec !== disk;
+      Object.assign(tab, {
+        path: x.path,
+        text: rec ?? r.text,
+        savedText: r.text,
+        eol: r.text.includes('\r\n') ? '\r\n' : '\n',
+        mtime: conflict ? x.mtime : r.mtime,
+        conflict,
+      });
+    } else if (rec == null) {
+      // A missing file, or lost recovery text, has nothing to show; an empty new tab does.
+      if (x.path || x.dirty) continue;
+      tab.text = '';
+    }
+    if (i === session.active) active = tabs.length;
+    tabs.push(tab);
+  }
+  return { tabs, active };
+}
