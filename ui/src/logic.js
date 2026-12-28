@@ -114,31 +114,58 @@ export async function closeFromStrip(close, focusTab) {
 export const tabIsDirty = (path, doc, savedDoc) => (path ? !doc.eq(savedDoc) : doc.length > 0);
 
 // The session as saved to disk. Each tab's `state` must be current; unsaved text goes to recovery files.
-export function sessionData(tabs, active, settings) {
+// `unread` holds saved entries whose recovery file could not be read. They are written back as they were,
+// so that a later launch can try again.
+export function sessionData(tabs, active, settings, unread = []) {
   return {
     v: 1,
-    tabs: tabs.map((t) => ({
-      id: t.id,
-      path: t.path,
-      eol: t.eol,
-      mtime: t.mtime,
-      dirty: tabIsDirty(t.path, t.state.doc, t.savedDoc),
-      sel: t.state.selection.main.head,
-    })),
+    tabs: [
+      ...tabs.map((t) => ({
+        id: t.id,
+        path: t.path,
+        eol: t.eol,
+        mtime: t.mtime,
+        dirty: tabIsDirty(t.path, t.state.doc, t.savedDoc),
+        sel: t.state.selection.main.head,
+      })),
+      ...unread,
+    ],
     active: tabs.indexOf(active),
     ...settings,
   };
 }
 
-// The tabs to reopen from a saved session, in order, and the index of the active one (-1 if it is gone).
-// `readFile` and `readRecovery` are the native calls.
+// The tabs to reopen from a saved session, in order, the index of the active one (-1 if it is gone), and
+// the `unread` entries for `sessionData`. `readFile` and `readRecovery` are the native calls.
 export async function restoreTabs(session, readFile, readRecovery) {
+  const entries = session.tabs || [];
+  const recs = [];
+  for (const x of entries) recs.push(x.dirty ? await readRecovery(x.id) : null);
+  // An entry carried over from a failed read can share its path with the tab that stood in for it.
+  const samePath = (x, test) => entries.some((y, j) => y !== x && y.path === x.path && test(y, j));
   const tabs = [];
+  const unread = [];
   let active = -1;
-  for (const [i, x] of (session.tabs || []).entries()) {
-    const rec = x.dirty ? await readRecovery(x.id) : null;
-    const r = x.path ? await readFile(x.path) : null;
-    const tab = { id: x.id, path: null, text: rec, savedText: '', eol: '\n', mtime: 0, conflict: false, sel: x.sel || 0 };
+  let activeEntry = entries[session.active];
+  for (const [i, x] of entries.entries()) {
+    const failed = recs[i]?.ok === false;
+    const rec = recs[i]?.text ?? null;
+    let { id, path } = x;
+    if (failed) {
+      unread.push({ ...x, unread: true });
+      // Show the file as it is on disk, once, under a new id so that edits cannot replace the unread text.
+      if (!path || samePath(x, (y, j) => !y.unread || (j < i && recs[j]?.ok === false))) continue;
+      id = null;
+    } else if (path && rec == null && samePath(x, (y, j) => y.unread && recs[j]?.text != null)) {
+      // The recovered text takes this tab's place.
+      if (x === activeEntry) activeEntry = entries.find((y, j) => y.unread && y.path === path && recs[j]?.text != null);
+      continue;
+    } else if (x.unread && path && samePath(x, (y, j) => recs[j]?.text != null && (!y.unread || j < i))) {
+      // Two unsaved versions of one file: this recovered one opens as an untitled tab.
+      path = null;
+    }
+    const r = path ? await readFile(path) : null;
+    const tab = { id, path: null, text: rec, savedText: '', eol: '\n', mtime: 0, conflict: false, sel: x.sel || 0 };
     if (r?.ok) {
       const disk = r.text.replace(/\r\n?/g, '\n');
       // Changed on disk under unsaved text: keep the old mtime, so that saving asks before overwriting.
@@ -156,8 +183,8 @@ export async function restoreTabs(session, readFile, readRecovery) {
       if (x.path || x.dirty) continue;
       tab.text = '';
     }
-    if (i === session.active) active = tabs.length;
+    if (x === activeEntry) active = tabs.length;
     tabs.push(tab);
   }
-  return { tabs, active };
+  return { tabs, active, unread };
 }

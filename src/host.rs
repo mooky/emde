@@ -207,6 +207,14 @@ fn read_file(path: &str) -> Value {
     }
 }
 
+/// `text` is null when there is no recovery file; `ok` is false when there may be one that was not read.
+fn read_recovery(dir: &Path, rid: &str) -> Value {
+    match store::read_recovery(dir, rid) {
+        Ok(text) => json!({ "ok": true, "text": text }),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
 fn write_file(path: &str, text: &str) -> Value {
     let p = std::path::PathBuf::from(path);
     match store::write_atomic(&p, text.as_bytes()) {
@@ -355,7 +363,7 @@ impl Host {
                     json!(null)
                 }
                 "session_load" => json!(store::restore_session(&store::data_dir())),
-                "recovery_read" => json!(store::read_recovery(&store::recovery_dir(), &s("rid"))),
+                "recovery_read" => read_recovery(&store::recovery_dir(), &s("rid")),
                 _ => json!({ "ok": false, "error": "unknown command" }),
             };
             if !id.is_null() {
@@ -380,11 +388,11 @@ mod tests {
         let t = TempDir::new();
         let recovery = t.path().join("recovery");
         assert!(save_state(t.path(), "recovery_write", &json!({ "rid": "a1", "text": "unsaved" })));
-        assert_eq!(store::read_recovery(&recovery, "a1").as_deref(), Some("unsaved"));
+        assert_eq!(read_recovery(&recovery, "a1"), json!({ "ok": true, "text": "unsaved" }));
         assert!(save_state(t.path(), "session_save", &json!({ "json": "{}" })));
         assert_eq!(store::load_session(t.path()).as_deref(), Some("{}"));
         assert!(save_state(t.path(), "recovery_gc", &json!({ "keep": [] })));
-        assert_eq!(store::read_recovery(&recovery, "a1"), None);
+        assert_eq!(read_recovery(&recovery, "a1"), json!({ "ok": true, "text": null }));
         assert!(!save_state(t.path(), "read_file", &json!({})));
     }
 
@@ -437,6 +445,13 @@ mod tests {
         let missing = read_file(s(&t.path().join("none.md")));
         assert_eq!(missing["ok"], false);
         assert!(missing["error"].is_string());
+    }
+
+    #[test]
+    fn an_unreadable_recovery_file_is_an_error_to_the_page() {
+        let t = TempDir::new();
+        t.file("a1.md", [0xff, 0xfe, 0x00]);
+        assert_eq!(read_recovery(t.path(), "a1")["ok"], false);
     }
 
     #[test]

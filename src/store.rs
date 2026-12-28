@@ -126,11 +126,17 @@ pub fn write_recovery(dir: &Path, rid: &str, text: &str) {
     }
 }
 
-pub fn read_recovery(dir: &Path, rid: &str) -> Option<String> {
+/// `Ok(None)` means there is no such file. An error means there may be unsaved text that could not be
+/// read, which the page must not let go of.
+pub fn read_recovery(dir: &Path, rid: &str) -> std::io::Result<Option<String>> {
     if !is_safe_rid(rid) {
-        return None;
+        return Ok(None);
     }
-    std::fs::read_to_string(dir.join(format!("{rid}.md"))).ok()
+    match std::fs::read_to_string(dir.join(format!("{rid}.md"))) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Remove recovery files whose id is not in `keep`. Temp files are left alone:
@@ -270,7 +276,7 @@ mod tests {
         let (mut keep, mut texts) = (Vec::new(), Vec::new());
         for tab in session["tabs"].as_array().into_iter().flatten() {
             let id = tab["id"].as_str().unwrap();
-            if let Some(text) = read_recovery(&recovery, id).filter(|_| tab["dirty"] == true) {
+            if let Some(text) = read_recovery(&recovery, id).unwrap().filter(|_| tab["dirty"] == true) {
                 keep.push(id.to_string());
                 texts.push(text);
             }
@@ -324,12 +330,24 @@ mod tests {
     }
 
     #[test]
+    fn a_locked_recovery_file_is_reported_as_unreadable_not_missing() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let t = TempDir::new();
+        let p = t.file("a1.md", "unsaved");
+        // Another program has it open and shares it with nobody.
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&p).unwrap();
+        assert!(read_recovery(t.path(), "a1").is_err());
+        drop(lock);
+        assert_eq!(read_recovery(t.path(), "a1").unwrap().as_deref(), Some("unsaved"));
+    }
+
+    #[test]
     fn recovery_round_trips() {
         let t = TempDir::new();
         write_recovery(t.path(), "ab12-CD", "unsaved");
         assert_eq!(t.names(), ["ab12-CD.md"]);
-        assert_eq!(read_recovery(t.path(), "ab12-CD").as_deref(), Some("unsaved"));
-        assert_eq!(read_recovery(t.path(), "other"), None);
+        assert_eq!(read_recovery(t.path(), "ab12-CD").unwrap().as_deref(), Some("unsaved"));
+        assert_eq!(read_recovery(t.path(), "other").unwrap(), None);
     }
 
     #[test]
@@ -340,7 +358,7 @@ mod tests {
         t.file("secret.md", "secret");
         for rid in ["", r"..\secret", "../secret", "a.b", "C:x"] {
             write_recovery(&dir, rid, "overwritten");
-            assert_eq!(read_recovery(&dir, rid), None, "{rid}");
+            assert_eq!(read_recovery(&dir, rid).unwrap(), None, "{rid}");
         }
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         assert_eq!(std::fs::read_to_string(t.path().join("secret.md")).unwrap(), "secret");
@@ -362,7 +380,7 @@ mod tests {
             let lost = (0..500).find(|_| {
                 let _ = std::fs::remove_file(dir.join("keep.md"));
                 write_recovery(dir, "keep", &text);
-                read_recovery(dir, "keep").as_deref() != Some(text.as_str())
+                read_recovery(dir, "keep").unwrap().as_deref() != Some(text.as_str())
             });
             done.store(true, std::sync::atomic::Ordering::Relaxed);
             assert_eq!(lost, None, "a recovery write was lost");
