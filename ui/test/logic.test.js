@@ -4,7 +4,7 @@ import { EditorState, Text } from '@codemirror/state';
 import {
   IMG_RE, MD_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
   restoreTabs, sessionData, tabScrollStep,
-  closeFromStrip, tabMouseDown,
+  closeFromStrip, tabCloser, tabMouseDown,
 } from '../src/logic.js';
 
 test('path helpers', () => {
@@ -157,4 +157,37 @@ test('closing from the tab strip puts focus back on a tab only once the close is
     () => did.push('focus tab'),
   );
   assert.deepEqual(did, ['closed', 'focus tab']);
+});
+
+test('repeated close requests only ever close the requested tab', async () => {
+  const tabs = ['a', 'b', 'c'];
+  const removed = [];
+  let finishSave;
+  const save = new Promise((resolve) => (finishSave = resolve));
+  const close = tabCloser(tabs, () => save, (t, i) => removed.push([t, i]));
+  let done = 0;
+  const requests = [close('b'), close('b')].map((p) => p.then(() => done++));
+  await null;
+  assert.equal(done, 0); // neither request reports the tab closed while it is still saving
+  finishSave(true);
+  await Promise.all(requests);
+  assert.deepEqual(tabs, ['a', 'c']);
+  assert.deepEqual(removed, [['b', 1]]);
+});
+
+test('a cancelled close keeps the tab and can be asked again, and other tabs close meanwhile', async () => {
+  const tabs = ['a', 'b', 'c'];
+  const answers = [];
+  const close = tabCloser(tabs, (t) => new Promise((resolve) => answers.push(resolve)), () => {});
+  const first = close('b');
+  const other = close('a');
+  answers[1](true);
+  await other;
+  answers[0](false);
+  await first;
+  assert.deepEqual(tabs, ['b', 'c']);
+  const again = close('b');
+  answers[2](true);
+  await again;
+  assert.deepEqual(tabs, ['c']);
 });
