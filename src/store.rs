@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::ffi::OsString;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use tao::window::Window;
 
@@ -70,8 +72,13 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
         "{}.emde-tmp",
         path.extension().and_then(|e| e.to_str()).unwrap_or("")
     ));
-    std::fs::write(&tmp, data)?;
-    std::fs::rename(&tmp, path).map_err(|e| {
+    let write = || {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(data)?;
+        // On disk before the rename, so a power cut cannot leave the target empty.
+        f.sync_all()
+    };
+    write().and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         e
     })
@@ -83,6 +90,29 @@ pub fn save_session(dir: &Path, json: &str) {
 
 pub fn load_session(dir: &Path) -> Option<String> {
     std::fs::read_to_string(dir.join("session.json")).ok()
+}
+
+/// The session to restore. A missing, unreadable or damaged session.json would start the page blank,
+/// and its first cleanup would delete every recovery file, so list those as untitled tabs instead.
+pub fn restore_session(dir: &Path) -> Option<String> {
+    let saved = load_session(dir);
+    let usable = saved
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .is_some_and(|v| v["v"] == 1 && v["tabs"].is_array());
+    if usable {
+        return saved;
+    }
+    let mut ids: Vec<String> = std::fs::read_dir(dir.join("recovery"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.strip_suffix(".md").map(String::from))
+        .filter(|id| is_safe_rid(id))
+        .collect();
+    ids.sort();
+    let tabs: Vec<Value> = ids.iter().map(|id| json!({ "id": id, "dirty": true })).collect();
+    (!tabs.is_empty()).then(|| json!({ "v": 1, "tabs": tabs }).to_string())
 }
 
 /// Recovery ids become file names, so nothing that could leave the directory.
@@ -113,7 +143,8 @@ pub fn gc_recovery(dir: &Path, keep: &[String]) {
                 continue;
             }
             let stem = n.trim_end_matches(".md");
-            if !keep.iter().any(|k| k == stem) {
+            // A file that cannot be read was never offered to the user, so it stays.
+            if !keep.iter().any(|k| k == stem) && std::fs::read_to_string(e.path()).is_ok() {
                 let _ = std::fs::remove_file(e.path());
             }
         }
@@ -227,6 +258,69 @@ mod tests {
         assert_eq!(load_session(t.path()).as_deref(), Some(r#"{"v":1}"#));
         save_session(t.path(), r#"{"v":1,"tabs":[]}"#);
         assert_eq!(load_session(t.path()).as_deref(), Some(r#"{"v":1,"tabs":[]}"#));
+    }
+
+    /// Starts the app on `dir` as the page does: load the session, read each unsaved tab's text,
+    /// then clean up all other recovery files. Returns the text it got back.
+    fn relaunch(dir: &Path) -> Vec<String> {
+        let recovery = dir.join("recovery");
+        let session: serde_json::Value = restore_session(dir)
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let (mut keep, mut texts) = (Vec::new(), Vec::new());
+        for tab in session["tabs"].as_array().into_iter().flatten() {
+            let id = tab["id"].as_str().unwrap();
+            if let Some(text) = read_recovery(&recovery, id).filter(|_| tab["dirty"] == true) {
+                keep.push(id.to_string());
+                texts.push(text);
+            }
+        }
+        gc_recovery(&recovery, &keep);
+        // The page then saves what it has open.
+        let tabs: Vec<_> = keep.iter().map(|id| serde_json::json!({ "id": id, "dirty": true })).collect();
+        save_session(dir, &serde_json::json!({ "v": 1, "tabs": tabs }).to_string());
+        texts
+    }
+
+    #[test]
+    fn a_bad_session_file_keeps_unsaved_text_across_relaunches() {
+        let bad: [(&str, Option<&[u8]>); 8] = [
+            ("missing", None),
+            ("empty", Some(b"")),
+            ("zero filled", Some(&[0; 64])),
+            ("truncated", Some(br#"{"v":1,"tabs":[{"id":"a1""#)),
+            ("not text", Some(&[0xff, 0xfe, 0x00])),
+            ("no version", Some(b"{}")),
+            ("other version", Some(br#"{"v":2,"tabs":[]}"#)),
+            ("no tab list", Some(br#"{"v":1}"#)),
+        ];
+        for (name, data) in bad {
+            let t = TempDir::new();
+            t.file("recovery/a1.md", "first");
+            t.file("recovery/b2.md", "second");
+            if let Some(d) = data {
+                t.file("session.json", d);
+            }
+            assert_eq!(relaunch(t.path()), ["first", "second"], "{name}");
+            assert_eq!(relaunch(t.path()), ["first", "second"], "{name}, second launch");
+        }
+    }
+
+    #[test]
+    fn a_good_session_is_restored_as_saved() {
+        let t = TempDir::new();
+        assert_eq!(restore_session(t.path()), None);
+        t.file("recovery/old.md", "closed without saving");
+        save_session(t.path(), r#"{"v":1,"tabs":[]}"#);
+        assert_eq!(restore_session(t.path()).as_deref(), Some(r#"{"v":1,"tabs":[]}"#));
+    }
+
+    #[test]
+    fn recovery_gc_keeps_files_it_cannot_read() {
+        let t = TempDir::new();
+        t.file("damaged.md", [0xff, 0xfe, 0x00]);
+        gc_recovery(t.path(), &[]);
+        assert_eq!(t.names(), ["damaged.md"]);
     }
 
     #[test]

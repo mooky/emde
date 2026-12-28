@@ -336,7 +336,7 @@ impl Host {
                     }
                     json!(null)
                 }
-                "session_load" => json!(store::load_session(&store::data_dir())),
+                "session_load" => json!(store::restore_session(&store::data_dir())),
                 "recovery_read" => json!(store::read_recovery(&store::recovery_dir(), &s("rid"))),
                 _ => json!({ "ok": false, "error": "unknown command" }),
             };
