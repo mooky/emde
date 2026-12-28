@@ -7,40 +7,52 @@
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<button id="side-toggle" type="button" title="Toggle sidebar (Ctrl+Shift+L)" aria-label="Toggle sidebar" aria-controls="sidebar">
-  <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><rect x="1.6" y="2.6" width="12.8" height="10.8" rx="2"/><path d="M6 2.6v10.8"/></svg>
-</button>
 <div id="app">
-  <aside id="sidebar">
-    <div id="side-head">
-      <button id="side-files" class="seg on">Files</button><button id="side-articles" class="seg">Articles</button><button id="side-outline" class="seg">Outline</button>
+  <header id="topbar">
+    <div id="brand">
+      <button id="side-toggle" class="tab-btn" type="button" title="Toggle sidebar (Ctrl+Shift+L)" aria-label="Toggle sidebar" aria-controls="sidebar">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.25" aria-hidden="true"><rect x="1.6" y="2.6" width="12.8" height="10.8" rx="2"/><path d="M6 2.6v10.8"/></svg>
+      </button>
+      <span id="app-name">emde</span>
     </div>
-    <div id="files"></div>
-    <div id="articles" hidden></div>
-    <div id="outline" hidden></div>
-    <div id="side-resize" title="Drag to resize"></div>
-  </aside>
-  <main id="main">
     <div id="tabbar">
       <button id="tabs-left" class="tab-btn" type="button" title="Scroll tabs left" aria-label="Scroll tabs left" aria-controls="tabs" hidden>
-        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.25" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>
       </button>
-      <div id="tabs"></div>
+      <div id="tabs" role="tablist" aria-label="Open files"></div>
       <button id="tabs-right" class="tab-btn" type="button" title="Scroll tabs right" aria-label="Scroll tabs right" aria-controls="tabs" hidden>
-        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.25" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
       </button>
       <button id="new-tab" class="tab-btn" type="button" title="New file (Ctrl+N)" aria-label="New Markdown file">
-        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.25" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>
       </button>
     </div>
-    <div id="editor"></div>
-    <div id="status">
-      <span id="st-path"></span><span id="st-right"></span>
-      <button id="theme-btn" type="button" popovertarget="theme" aria-haspopup="menu" title="Theme (Ctrl+Shift+D cycles)">
-        <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></svg>
-      </button>
+    <div id="winctl">
+      <button id="win-min" type="button" title="Minimize" aria-label="Minimize"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true"><path d="M3 8.5h10"/></svg></button>
+      <button id="win-max" type="button" aria-label="Maximize"><svg class="when-normal" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1"/></svg><svg class="when-maximized" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true"><rect x="3.5" y="5.5" width="7" height="7" rx="1"/><path d="M5.5 5.5v-2h7v7h-2"/></svg></button>
+      <button id="win-close" type="button" title="Close" aria-label="Close"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></button>
     </div>
-  </main>
+  </header>
+  <div id="body">
+    <aside id="sidebar">
+      <div id="side-head">
+        <button id="side-files" class="seg on" type="button">Files</button><button id="side-articles" class="seg" type="button">Articles</button><button id="side-outline" class="seg" type="button">Outline</button>
+      </div>
+      <div id="files"></div>
+      <div id="articles" hidden></div>
+      <div id="outline" hidden></div>
+      <div id="side-resize" title="Drag to resize" role="separator" aria-orientation="vertical" aria-label="Sidebar width" tabindex="0"></div>
+    </aside>
+    <main id="main">
+      <div id="editor"></div>
+      <div id="status">
+        <span id="st-path"></span><span id="st-right"></span>
+        <button id="theme-btn" type="button" popovertarget="theme" aria-haspopup="menu" title="Theme (Ctrl+Shift+D cycles)">
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></svg>
+        </button>
+      </div>
+    </main>
+  </div>
 </div>
 <div id="theme" popover role="menu" aria-label="Theme">
   <button type="button" role="menuitemradio" tabindex="-1" data-theme="system">System</button><button type="button" role="menuitemradio" tabindex="-1" data-theme="light">Light</button><button type="button" role="menuitemradio" tabindex="-1" data-theme="dark">Dark</button>

@@ -5,7 +5,7 @@ import { env, refreshFx, revealFx, revealed, sourceMode } from './livepreview.js
 import { previewText } from './preview.js';
 import {
   IMG_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
-  restoreTabs, sessionData, tabIsDirty, tabScrollStep,
+  restoreTabs, sessionData, tabIsDirty, tabScrollStep, tabMouseDown, closeFromStrip,
 } from './logic.js';
 import { call, onHost, send } from './host.js';
 
@@ -130,17 +130,26 @@ let shownTab = null;
 function renderTabs() {
   const bar = $('tabs');
   const left = bar.scrollLeft;
+  const hadFocus = bar.contains(document.activeElement);
   bar.textContent = '';
   for (const t of S.tabs) {
     const d = el('div', 'tab' + (t === S.active ? ' on' : '') + (t.dirty ? ' dirty' : ''));
     d.title = t.path || 'Untitled';
-    d.append(el('span', 't', tabTitle(t)), el('span', 'x', t.dirty ? '●' : '×'));
-    d.onmousedown = (e) => {
-      if (e.button === 1) {
-        e.preventDefault();
-        closeTab(t);
-      } else if (e.button === 0 && !e.target.classList.contains('x')) activate(t);
-    };
+    d.setAttribute('role', 'tab');
+    d.setAttribute('aria-selected', String(t === S.active));
+    d.setAttribute('aria-label', t.dirty ? `${tabTitle(t)}, unsaved` : tabTitle(t));
+    d.tabIndex = t === S.active ? 0 : -1;
+    const x = el('span', 'x', t.dirty ? '●' : '×');
+    x.setAttribute('aria-hidden', 'true');
+    d.append(el('span', 't', tabTitle(t)), x);
+    d.onmousedown = (e) =>
+      tabMouseDown(e, {
+        select: () => {
+          activate(t);
+          view.focus();
+        },
+        close: () => closeTab(t),
+      });
     d.querySelector('.x').onclick = (e) => {
       e.stopPropagation();
       closeTab(t);
@@ -148,6 +157,7 @@ function renderTabs() {
     bar.append(d);
   }
   bar.scrollLeft = left;
+  if (hadFocus) bar.querySelector('.tab.on')?.focus({ preventScroll: true });
   // Only follow the active tab when it changes, so typing or closing others doesn't undo a manual scroll.
   if (shownTab !== S.active) {
     shownTab = S.active;
@@ -204,6 +214,68 @@ function initTabs() {
     { passive: false },
   );
   new ResizeObserver(revealActiveTab).observe(bar);
+  bar.addEventListener('keydown', (e) => {
+    const n = S.tabs.length;
+    const i = S.tabs.indexOf(S.active);
+    const to = { ArrowLeft: (i + n - 1) % n, ArrowRight: (i + 1) % n, Home: 0, End: n - 1 }[e.key];
+    if (e.ctrlKey || e.altKey) return;
+    if (e.key === 'Delete') closeFromStrip(() => closeTab(S.active, false), () => bar.querySelector('.tab.on')?.focus());
+    else if (to !== undefined) activate(S.tabs[to], false);
+    else if (e.key === 'Enter' || e.key === ' ') view.focus();
+    else return;
+    e.preventDefault();
+  });
+}
+
+/* ---------- title bar, keyboard reach ---------- */
+// The native side puts its snap-layout zone over the maximize button, so it needs to know where that is.
+function sendMaxRect() {
+  const r = $('win-max').getBoundingClientRect();
+  const k = devicePixelRatio;
+  send('max_rect', { x: r.x * k, y: r.y * k, w: r.width * k, h: r.height * k });
+}
+
+function setMaximized(on) {
+  document.body.classList.toggle('maximized', on);
+  $('win-max').setAttribute('aria-label', on ? 'Restore' : 'Maximize');
+  sendMaxRect();
+}
+
+function initWindowControls() {
+  for (const [id, cmd] of [['win-min', 'minimize'], ['win-max', 'toggle_maximize'], ['win-close', 'close_window']]) {
+    $(id).onmousedown = (e) => e.preventDefault(); // keep the editor focused
+    $(id).onclick = () => send(cmd);
+  }
+  // Also fires for DPI and zoom changes.
+  window.addEventListener('resize', sendMaxRect);
+  sendMaxRect();
+}
+
+// A clickable element that is not a <button>: reachable by Tab, activated by Enter or Space.
+function pressable(e, label) {
+  e.tabIndex = 0;
+  e.setAttribute('role', 'button');
+  if (label) e.setAttribute('aria-label', label);
+  return e;
+}
+
+// Lists are rebuilt while in use; put keyboard focus back on the same item.
+function keepFocus(box, render) {
+  const key = box.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  render();
+  if (key) [...box.querySelectorAll('[data-key]')].find((e) => e.dataset.key === key)?.focus({ preventScroll: true });
+}
+
+// F6 and Shift+F6 move between the top bar, the sidebar and the editor.
+function cycleRegion(back) {
+  const regions = [
+    { el: $('topbar'), focus: () => $('tabs').querySelector('.tab.on')?.focus() },
+    { el: $('sidebar'), focus: () => S.sidebar && $('side-' + S.sideMode).focus() },
+    { el: $('editor'), focus: () => view.focus() },
+  ].filter((r) => S.sidebar || r.el.id !== 'sidebar');
+  const i = regions.findIndex((r) => r.el.contains(document.activeElement));
+  const n = regions.length;
+  regions[i < 0 ? n - 1 : (i + (back ? n - 1 : 1)) % n].focus();
 }
 
 function updateTitle() {
@@ -220,28 +292,29 @@ function updateStatus() {
   wordTimer = setTimeout(() => {
     const txt = view.state.doc.toString();
     const words = (txt.match(/\S+/g) || []).length;
-    $('st-right').textContent = '';
-    const a = el('span', 'btn', `Autosave ${S.autosave ? 'on' : 'off'}`);
+    const a = pressable(el('span', 'btn', `Autosave ${S.autosave ? 'on' : 'off'}`));
+    a.dataset.key = 'autosave';
     a.onclick = () => {
       S.autosave = !S.autosave;
       updateStatus();
       scheduleSession();
     };
-    const m = el('span', 'btn', S.source ? 'Source' : 'Live');
+    const m = pressable(el('span', 'btn', S.source ? 'Source' : 'Live'));
+    m.dataset.key = 'mode';
     m.title = 'Toggle source mode (Ctrl+/)';
     m.onclick = () => toggleSource();
-    $('st-right').append(`${words} words`, a, m);
+    keepFocus($('st-right'), () => $('st-right').replaceChildren(`${words} words`, a, m));
   }, 150);
 }
 
-function newTab(opts = {}) {
+function newTab(opts = {}, focus = true) {
   const t = makeTab(opts);
   S.tabs.push(t);
-  activate(t);
+  activate(t, focus);
   return t;
 }
 
-async function closeTab(t) {
+async function closeTab(t, focus = true) {
   if (isDirty(t)) {
     if (t.path && S.autosave && !t.conflict) {
       await saveTab(t, { auto: true });
@@ -258,8 +331,8 @@ async function closeTab(t) {
   clearTimeout(t.autoTimer);
   if (S.active === t) {
     S.active = null;
-    if (!S.tabs.length) newTab();
-    else activate(S.tabs[Math.min(i, S.tabs.length - 1)]);
+    if (!S.tabs.length) newTab({}, focus);
+    else activate(S.tabs[Math.min(i, S.tabs.length - 1)], focus);
   } else afterTabChange();
 }
 
@@ -420,6 +493,7 @@ function setSidebar(open, mode) {
   $('outline').hidden = S.sideMode !== 'outline';
   $('articles').hidden = S.sideMode !== 'articles';
   for (const m of SIDE_MODES) $('side-' + m).classList.toggle('on', S.sideMode === m);
+  for (const m of SIDE_MODES) $('side-' + m).setAttribute('aria-pressed', String(S.sideMode === m));
   $('side-toggle').setAttribute('aria-expanded', String(open));
   if (open && S.sideMode === 'articles') renderArticles();
   if (open && S.sideMode === 'outline') scheduleOutline(0);
@@ -439,7 +513,8 @@ const toggleSidebar = () => setSidebar(!S.sidebar);
 
 function setSideWidth(w) {
   S.sideWidth = Math.round(Math.min(SIDE_MAX, Math.max(SIDE_MIN, w)));
-  $('sidebar').style.width = S.sideWidth + 'px';
+  document.body.style.setProperty('--sw', S.sideWidth + 'px');
+  $('side-resize').setAttribute('aria-valuenow', S.sideWidth);
 }
 
 function initResize() {
@@ -455,6 +530,14 @@ function initResize() {
   };
   h.onlostpointercapture = () => {
     h.classList.remove('drag');
+    view.requestMeasure();
+    scheduleSession();
+  };
+  h.onkeydown = (e) => {
+    const step = { ArrowLeft: -16, ArrowRight: 16 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    setSideWidth(S.sideWidth + step);
     view.requestMeasure();
     scheduleSession();
   };
@@ -550,6 +633,10 @@ function scheduleArticles(ms) {
 }
 
 function renderArticles() {
+  keepFocus($('articles'), buildArticles);
+}
+
+function buildArticles() {
   const box = $('articles');
   const top = box.scrollTop;
   box.textContent = '';
@@ -557,8 +644,9 @@ function renderArticles() {
   // Open tabs preview their buffer (unsaved edits included), everything else what's on disk.
   const open = new Map(S.tabs.filter((t) => t.path).map((t) => [normPath(t.path), t]));
   const headOf = (t) => docOf(t).sliceString(0, 2048);
-  const card = (title, head, on, onclick) => {
-    const r = el('div', 'row card' + (on ? ' on' : ''));
+  const card = (title, head, on, onclick, key = title) => {
+    const r = pressable(el('div', 'row card' + (on ? ' on' : '')));
+    r.dataset.key = key;
     const top = el('div', 'top');
     top.append(el('span', 't', title));
     r.append(top);
@@ -583,7 +671,9 @@ function renderArticles() {
   if (S.folder) {
     const bar = el('div', 'sort');
     for (const [key, label] of [['name', 'Name'], ['modified', 'Modified']]) {
-      const b = el('span', 'opt' + (S.sort === key ? ' on' : ''), label);
+      const b = pressable(el('span', 'opt' + (S.sort === key ? ' on' : ''), label));
+      b.dataset.key = 'sort-' + key;
+      b.setAttribute('aria-pressed', String(S.sort === key));
       b.title = 'Sort by ' + label.toLowerCase();
       b.onclick = () => {
         S.sort = key;
@@ -595,13 +685,13 @@ function renderArticles() {
     box.append(bar);
   }
 
-  for (const t of S.tabs) if (!t.path) card(articleTitle(null), headOf(t), t === S.active, () => activate(t));
+  for (const t of S.tabs) if (!t.path) card(articleTitle(null), headOf(t), t === S.active, () => activate(t), t.id);
 
   if (!S.folder) {
     // Without a folder the open files are the articles.
     for (const t of S.tabs) {
       if (!t.path) continue;
-      const r = card(articleTitle(t.path), headOf(t), t === S.active, () => activate(t));
+      const r = card(articleTitle(t.path), headOf(t), t === S.active, () => activate(t), t.path);
       r.title = t.path;
       if (t === S.active) current = r;
     }
@@ -618,7 +708,7 @@ function renderArticles() {
     for (const f of files) {
       const on = normPath(f.path) === activePath;
       const t = open.get(normPath(f.path));
-      const r = card(f.title, t ? headOf(t) : f.head, on, () => openPath(f.path));
+      const r = card(f.title, t ? headOf(t) : f.head, on, () => openPath(f.path), f.path);
       r.title = f.path;
       if (S.sort === 'modified') r.firstChild.append(el('span', 'date', shortDate(f.mtime)));
       if (on) current = r;
@@ -645,7 +735,8 @@ async function renderTree() {
   }
   const head = el('div', 'root', baseName(S.folder));
   head.title = S.folder;
-  const change = el('span', 'btn', 'change');
+  const change = pressable(el('span', 'btn', 'change'), 'Change folder');
+  change.dataset.key = 'change';
   change.onclick = pickFolder;
   head.append(change);
   const list = el('div', 'tree');
@@ -653,7 +744,7 @@ async function renderTree() {
   if (seq !== treeSeq) return;
   // Swap in the finished tree so refreshes don't flicker.
   const top = box.scrollTop;
-  box.replaceChildren(head, list);
+  keepFocus(box, () => box.replaceChildren(head, list));
   box.scrollTop = top;
   markActiveFile();
 }
@@ -662,10 +753,12 @@ async function renderDir(container, dir, depth) {
   const r = await call('list_dir', { path: dir });
   for (const name of r.dirs) {
     const full = dir + '\\' + name;
-    const row = el('div', 'row dir');
+    const row = pressable(el('div', 'row dir'));
+    row.dataset.key = full;
     row.style.paddingLeft = 8 + depth * 14 + 'px';
     const open = S.expanded.has(full);
     row.append(el('span', 'chev', open ? '▾' : '▸'), el('span', null, name));
+    row.setAttribute('aria-expanded', String(open));
     const sub = el('div', 'sub');
     container.append(row, sub);
     row.onclick = async () => {
@@ -673,9 +766,11 @@ async function renderDir(container, dir, depth) {
         S.expanded.delete(full);
         sub.textContent = '';
         row.firstChild.textContent = '▸';
+        row.setAttribute('aria-expanded', 'false');
       } else {
         S.expanded.add(full);
         row.firstChild.textContent = '▾';
+        row.setAttribute('aria-expanded', 'true');
         await renderDir(sub, full, depth + 1);
       }
     };
@@ -683,7 +778,8 @@ async function renderDir(container, dir, depth) {
   }
   for (const name of r.files) {
     const full = dir + '\\' + name;
-    const row = el('div', 'row file', name);
+    const row = pressable(el('div', 'row file', name));
+    row.dataset.key = full;
     row.style.paddingLeft = 8 + depth * 14 + 14 + 'px';
     row.dataset.path = full;
     row.onclick = () => openPath(full);
@@ -708,6 +804,9 @@ function scheduleOutline(ms) {
   outTimer = setTimeout(renderOutline, ms);
 }
 function renderOutline() {
+  keepFocus($('outline'), buildOutline);
+}
+function buildOutline() {
   const box = $('outline');
   const hs = headings(view.state);
   box.textContent = '';
@@ -722,7 +821,8 @@ function renderOutline() {
   });
   const min = Math.min(...hs.map((h) => h.level));
   hs.forEach((h, i) => {
-    const r = el('div', 'row' + (i === cur ? ' on' : ''), h.text || '(empty)');
+    const r = pressable(el('div', 'row' + (i === cur ? ' on' : ''), h.text || '(empty)'));
+    r.dataset.key = i;
     r.style.paddingLeft = 10 + (h.level - min) * 14 + 'px';
     r.onclick = () => {
       view.dispatch({ selection: { anchor: h.pos }, effects: EditorView.scrollIntoView(h.pos, { y: 'start', yMargin: 8 }), userEvent: 'select' });
@@ -840,6 +940,7 @@ async function init() {
   $('side-toggle').onclick = toggleSidebar;
   initResize();
   initTabs();
+  initWindowControls();
   $('new-tab').onmousedown = (e) => e.preventDefault(); // keep the editor focused
   $('new-tab').onclick = () => newTab();
   initThemeMenu();
@@ -863,7 +964,9 @@ async function init() {
     else if (m.type === 'flush_and_exit') {
       flushState();
       send('exit_now');
-    } else if (m.type === 'flush') {
+    } else if (m.type === 'maximized') setMaximized(m.on);
+    else if (m.type === 'max_hover') $('win-max').classList.toggle('hover', m.on);
+    else if (m.type === 'flush') {
       flushState();
       send('flushed');
     }
@@ -901,6 +1004,16 @@ function onKey(e) {
   const k = e.key;
   const mod = e.ctrlKey || e.metaKey;
   if (!$('modal').hidden) return;
+  if (k === 'F6' && !mod) {
+    e.preventDefault();
+    cycleRegion(e.shiftKey);
+    return;
+  }
+  if ((k === 'Enter' || k === ' ') && !mod && e.target.matches?.('[role="button"]')) {
+    e.preventDefault();
+    e.target.click();
+    return;
+  }
   if (k === 'F5' || k === 'F7' || (mod && ['r', 'p', 'u', 'g'].includes(k.toLowerCase()) && !e.shiftKey && k.toLowerCase() !== 'g')) {
     e.preventDefault();
     return;
