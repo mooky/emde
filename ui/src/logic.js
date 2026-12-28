@@ -89,6 +89,22 @@ export function tabMouseDown(e, { select, close }) {
   else if (!e.target.classList.contains('x')) select();
 }
 
+// Closes tabs. `settle` saves or asks about unsaved text and returns false to keep the tab open;
+// `removed` is told where the tab was. A request for a tab that is already closing joins that close.
+export function tabCloser(tabs, settle, removed) {
+  const closing = new Map();
+  const close = async (t, focus) => {
+    if (!(await settle(t))) return;
+    const i = tabs.indexOf(t);
+    tabs.splice(i, 1);
+    removed(t, i, focus);
+  };
+  return (t, focus = true) => {
+    if (!closing.has(t)) closing.set(t, close(t, focus).finally(() => closing.delete(t)));
+    return closing.get(t);
+  };
+}
+
 // Delete on a tab: closing (or cancelling) leaves focus on the strip, so another Delete cannot edit text.
 export async function closeFromStrip(close, focusTab) {
   await close();

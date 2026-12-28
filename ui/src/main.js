@@ -5,7 +5,7 @@ import { env, refreshFx, revealFx, revealed, sourceMode } from './livepreview.js
 import { previewText } from './preview.js';
 import {
   IMG_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
-  restoreTabs, sessionData, tabIsDirty, tabScrollStep, tabMouseDown, closeFromStrip,
+  restoreTabs, sessionData, tabIsDirty, tabScrollStep, tabMouseDown, closeFromStrip, tabCloser,
 } from './logic.js';
 import { call, onHost, send } from './host.js';
 
@@ -41,7 +41,9 @@ const SIDE_MAX = 480;
 let view;
 
 /* ---------- modal ---------- */
+let dismiss; // answers the open dialog as cancelled
 function ask(text, buttons) {
+  dismiss?.();
   return new Promise((resolve) => {
     const m = $('modal');
     m.textContent = '';
@@ -49,6 +51,7 @@ function ask(text, buttons) {
     box.append(el('p', null, text));
     const row = el('div', 'row');
     const done = (i) => {
+      dismiss = null;
       m.hidden = true;
       window.removeEventListener('keydown', onKey, true);
       view?.focus();
@@ -71,6 +74,7 @@ function ask(text, buttons) {
     m.hidden = false;
     window.addEventListener('keydown', onKey, true);
     row.firstChild.focus();
+    dismiss = () => done(-1);
   });
 }
 
@@ -314,19 +318,22 @@ function newTab(opts = {}, focus = true) {
   return t;
 }
 
-async function closeTab(t, focus = true) {
+// False if the user cancels or the save fails.
+async function settleTab(t) {
   if (isDirty(t)) {
     if (t.path && S.autosave && !t.conflict) {
       await saveTab(t, { auto: true });
     }
     if (isDirty(t)) {
       const r = await ask(`Save changes to ${tabTitle(t)}?`, ['Save', "Don't save", 'Cancel']);
-      if (r === -1 || r === 2) return;
-      if (r === 0 && !(await saveTab(t))) return;
+      if (r === -1 || r === 2) return false;
+      if (r === 0 && !(await saveTab(t))) return false;
     }
   }
-  const i = S.tabs.indexOf(t);
-  S.tabs.splice(i, 1);
+  return true;
+}
+
+const closeTab = tabCloser(S.tabs, settleTab, (t, i, focus) => {
   clearTimeout(t.recTimer);
   clearTimeout(t.autoTimer);
   if (S.active === t) {
@@ -334,7 +341,7 @@ async function closeTab(t, focus = true) {
     if (!S.tabs.length) newTab({}, focus);
     else activate(S.tabs[Math.min(i, S.tabs.length - 1)], focus);
   } else afterTabChange();
-}
+});
 
 /* ---------- document change handling ---------- */
 function onChange(u) {
