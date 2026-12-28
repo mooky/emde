@@ -1,5 +1,5 @@
 //! IPC command handling between the editor surface (JS) and native code.
-use crate::{store, Proxy, UserEvent};
+use crate::{store, Proxy, UserEvent, WindowAction};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::path::Path;
@@ -144,6 +144,19 @@ fn save_state(data_dir: &Path, cmd: &str, msg: &Value) -> bool {
     true
 }
 
+fn window_action(msg: &Value) -> Option<WindowAction> {
+    match msg["cmd"].as_str()? {
+        "minimize" => Some(WindowAction::Minimize),
+        "toggle_maximize" => Some(WindowAction::ToggleMaximize),
+        "close_window" => Some(WindowAction::Close),
+        "max_rect" => {
+            let n = |k: &str| msg[k].as_f64().map(|v| v.round() as i32);
+            Some(WindowAction::MaximizeRect([n("x")?, n("y")?, n("w")?, n("h")?]))
+        }
+        _ => None,
+    }
+}
+
 /// Tell the page when anything under the open folder changes. A newer call replaces the watch.
 fn watch_folder(path: String, proxy: Proxy) {
     use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT};
@@ -265,6 +278,11 @@ impl Host {
 
     pub fn handle(&self, body: &str) {
         let Ok(msg) = serde_json::from_str::<Value>(body) else { return };
+        // Also on the calling thread, so the newest button position wins.
+        if let Some(a) = window_action(&msg) {
+            let _ = self.proxy.send_event(UserEvent::Window(a));
+            return;
+        }
         let this = self.clone();
         let cmd = msg["cmd"].as_str().unwrap_or("").to_string();
         if save_state(&store::data_dir(), &cmd, &msg) {
@@ -368,6 +386,15 @@ mod tests {
         assert!(save_state(t.path(), "recovery_gc", &json!({ "keep": [] })));
         assert_eq!(store::read_recovery(&recovery, "a1"), None);
         assert!(!save_state(t.path(), "read_file", &json!({})));
+    }
+
+    #[test]
+    fn title_bar_commands() {
+        let rect = window_action(&json!({ "cmd": "max_rect", "x": 10.4, "y": 0, "w": 66, "h": 57.0 }));
+        assert!(matches!(rect, Some(WindowAction::MaximizeRect([10, 0, 66, 57]))));
+        assert!(matches!(window_action(&json!({ "cmd": "close_window" })), Some(WindowAction::Close)));
+        assert!(window_action(&json!({ "cmd": "max_rect", "x": 1 })).is_none());
+        assert!(window_action(&json!({ "cmd": "read_file" })).is_none());
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Embeds assets/emde.ico in the executable. The MSVC linker takes compiled resource (.res)
+//! Embeds the manifest and assets/emde.ico in the executable. The MSVC linker takes compiled resource (.res)
 //! files directly, so this writes one itself instead of needing rc.exe or a crate.
 
 use std::{env, fs, path::PathBuf};
@@ -14,6 +14,11 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         return;
     }
+
+    println!("cargo:rerun-if-changed=assets/emde.manifest");
+    let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("assets/emde.manifest");
+    println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
+    println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}", manifest.display());
 
     let ico = fs::read("assets/emde.ico").expect("assets/emde.ico");
     let u16_at = |i: usize| u16::from_le_bytes([ico[i], ico[i + 1]]);

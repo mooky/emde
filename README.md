@@ -15,6 +15,7 @@ A small, fast Markdown editor for Windows with live preview. It is a single `emd
 - **Autosave** for files that have a path (can be turned off), with unsaved text recovered and the session restored at the next start.
 - **External changes** are picked up: unmodified tabs reload, and saving over a file that changed on disk asks first.
 - **Themes:** System, Light and Dark.
+- **Slim title bar** holding the tabs and window buttons, with Windows 11 snap layouts.
 - **Drag and drop** files, folders and images onto the window.
 
 ### Keyboard shortcuts
@@ -31,6 +32,7 @@ A small, fast Markdown editor for Windows with live preview. It is a single `emd
 | `Ctrl+Shift+L` | Toggle sidebar |
 | `Ctrl+Shift+D` | Cycle theme |
 | `Ctrl+Click` | Follow a link |
+| `F6` / `Shift+F6` | Move between the top bar, sidebar and editor |
 
 ## Requirements
 

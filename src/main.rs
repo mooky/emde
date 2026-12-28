@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod chrome;
 mod host;
 mod session_end;
 mod single;
@@ -13,7 +14,7 @@ use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
-    platform::windows::{IconExtWindows, WindowBuilderExtWindows},
+    platform::windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows},
     window::{Icon, Theme, WindowBuilder},
 };
 use wry::{DragDropEvent, WebContext, WebViewBuilder, WebViewExtWindows};
@@ -28,6 +29,17 @@ pub enum UserEvent {
     Show,
     /// JS has flushed its state; really exit.
     ExitNow,
+    Window(WindowAction),
+}
+
+/// What the page's title bar asks of the window.
+pub enum WindowAction {
+    Minimize,
+    ToggleMaximize,
+    Close,
+    /// Where the maximize button is, in physical pixels: x, y, width, height.
+    MaximizeRect([i32; 4]),
+    MaximizeHover(bool),
 }
 
 pub type Proxy = EventLoopProxy<UserEvent>;
@@ -97,6 +109,9 @@ fn main() {
         .with_inner_size(LogicalSize::new(win_state.w, win_state.h))
         .with_min_inner_size(LogicalSize::new(480.0, 320.0))
         .with_maximized(win_state.maximized)
+        // The page draws the title bar. The shadow keeps the native frame's edges and animations.
+        .with_decorations(false)
+        .with_undecorated_shadow(true)
         .with_visible(false)
         .build(&event_loop)
         .expect("window");
@@ -155,6 +170,7 @@ fn main() {
         }
     };
 
+    let zones = chrome::create(window.hwnd() as _, &proxy);
     let webview = Rc::new(webview);
     let page = webview.clone();
     session_end::watch(window.clone(), move || {
@@ -170,8 +186,10 @@ fn main() {
 
     let mut exiting = false;
     let mut shown = false;
+    let mut maximized = false;
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
+        let mut close = false;
         match event {
             Event::UserEvent(ue) => match ue {
                 UserEvent::Eval(js) => {
@@ -185,7 +203,7 @@ fn main() {
                 }
                 UserEvent::SetTitle(t) => window.set_title(&t),
                 UserEvent::SetTheme(t) => {
-                    // The window theme colors the title bar; the webview's drives prefers-color-scheme.
+                    // The window theme colors the frame and system menus; the webview's drives prefers-color-scheme.
                     let (frame, page) = match t.as_str() {
                         "light" => (Some(Theme::Light), wry::Theme::Light),
                         "dark" => (Some(Theme::Dark), wry::Theme::Dark),
@@ -203,6 +221,9 @@ fn main() {
                     }
                     if !shown {
                         shown = true;
+                        zones.place_top();
+                        maximized = window.is_maximized();
+                        send_maximized(&webview, maximized);
                         if let Some(f) = std::env::var_os("EMDE_BENCH_OUT") {
                             let _ = std::fs::write(f, format!("ready_ms={}", t0.elapsed().as_millis()));
                         }
@@ -212,23 +233,46 @@ fn main() {
                     store::save_window_state(&window);
                     *flow = ControlFlow::Exit;
                 }
+                UserEvent::Window(a) => match a {
+                    WindowAction::Minimize => window.set_minimized(true),
+                    WindowAction::ToggleMaximize => window.set_maximized(!window.is_maximized()),
+                    WindowAction::Close => close = true,
+                    WindowAction::MaximizeRect([x, y, w, h]) => zones.place_max(x, y, w, h),
+                    WindowAction::MaximizeHover(on) => {
+                        let js = format!("window.__host.recv({{type:'max_hover',on:{on}}})");
+                        let _ = webview.evaluate_script(&js);
+                    }
+                },
             },
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
-                if exiting {
-                    store::save_window_state(&window);
-                    *flow = ControlFlow::Exit;
-                    return;
+            Event::WindowEvent { event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }, .. } => {
+                zones.place_top();
+                if maximized != window.is_maximized() {
+                    maximized = !maximized;
+                    send_maximized(&webview, maximized);
                 }
-                exiting = true;
-                // Ask JS to flush session/recovery, with a fallback timer.
-                let _ = webview.evaluate_script("window.__host.recv({type:'flush_and_exit'})");
-                let p = proxy.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(2500));
-                    let _ = p.send_event(UserEvent::ExitNow);
-                });
             }
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => close = true,
             _ => {}
         }
+        // The title bar's close button and Windows' own requests (Alt+F4, taskbar) end up here.
+        if close {
+            if exiting {
+                store::save_window_state(&window);
+                *flow = ControlFlow::Exit;
+                return;
+            }
+            exiting = true;
+            // Ask JS to flush session/recovery, with a fallback timer.
+            let _ = webview.evaluate_script("window.__host.recv({type:'flush_and_exit'})");
+            let p = proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(2500));
+                let _ = p.send_event(UserEvent::ExitNow);
+            });
+        }
     });
+}
+
+fn send_maximized(webview: &wry::WebView, on: bool) {
+    let _ = webview.evaluate_script(&format!("window.__host.recv({{type:'maximized',on:{on}}})"));
 }
