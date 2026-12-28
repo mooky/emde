@@ -2,6 +2,7 @@
 
 mod chrome;
 mod host;
+mod nav;
 mod session_end;
 mod single;
 mod store;
@@ -17,7 +18,7 @@ use tao::{
     platform::windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows},
     window::{Icon, Theme, WindowBuilder},
 };
-use wry::{DragDropEvent, WebContext, WebViewBuilder, WebViewExtWindows};
+use wry::{DragDropEvent, NewWindowResponse, WebContext, WebViewBuilder, WebViewExtWindows};
 
 pub enum UserEvent {
     /// JS expression to evaluate in the page.
@@ -149,8 +150,15 @@ fn main() {
                 .body(body)
                 .unwrap()
         })
-        .with_url("http://emde.localhost/")
-        .with_ipc_handler(move |req| h.handle(req.body()))
+        .with_url(nav::APP_URL)
+        // Links in a document reach the default browser through `open_external`, not by navigating.
+        .with_navigation_handler(|url| nav::is_app_page(&url))
+        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .with_ipc_handler(move |req| {
+            if nav::is_app_page(&req.uri().to_string()) {
+                h.handle(req.body());
+            }
+        })
         .with_drag_drop_handler(move |ev| match ev {
             DragDropEvent::Drop { paths, .. } if !paths.is_empty() => {
                 let v: Vec<String> = paths.iter().map(|p| p.to_string_lossy().to_string()).collect();
