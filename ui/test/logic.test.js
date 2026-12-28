@@ -4,6 +4,7 @@ import { EditorState, Text } from '@codemirror/state';
 import {
   IMG_RE, MD_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
   restoreTabs, sessionData, tabScrollStep,
+  closeFromStrip, tabMouseDown,
 } from '../src/logic.js';
 
 test('path helpers', () => {
@@ -131,4 +132,29 @@ test('a file changed on disk under unsaved text stays in conflict across relaunc
   assert.deepEqual([first.conflict, first.mtime], [true, 5]);
   const again = [openTab('a', first.path, first.text, { saved: first.savedText, mtime: first.mtime })];
   assert.equal((await relaunch(again, again[0], disk, { a: 'mine' })).tabs[0].conflict, true);
+});
+
+test('a mouse press on a tab never moves focus to the strip', () => {
+  const press = (button, cls = '') => {
+    const did = [];
+    const e = { button, target: { classList: { contains: (c) => c === cls } }, preventDefault: () => did.push('prevent') };
+    tabMouseDown(e, { select: () => did.push('select'), close: () => did.push('close') });
+    return did;
+  };
+  assert.deepEqual(press(0), ['prevent', 'select']);
+  assert.deepEqual(press(0, 'x'), ['prevent']);
+  assert.deepEqual(press(1), ['prevent', 'close']);
+  assert.deepEqual(press(2), []);
+});
+
+test('closing from the tab strip puts focus back on a tab only once the close is done', async () => {
+  const did = [];
+  await closeFromStrip(
+    async () => {
+      await null;
+      did.push('closed');
+    },
+    () => did.push('focus tab'),
+  );
+  assert.deepEqual(did, ['closed', 'focus tab']);
 });

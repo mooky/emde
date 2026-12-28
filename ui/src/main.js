@@ -5,7 +5,7 @@ import { env, refreshFx, revealFx, revealed, sourceMode } from './livepreview.js
 import { previewText } from './preview.js';
 import {
   IMG_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
-  restoreTabs, sessionData, tabIsDirty, tabScrollStep,
+  restoreTabs, sessionData, tabIsDirty, tabScrollStep, tabMouseDown, closeFromStrip,
 } from './logic.js';
 import { call, onHost, send } from './host.js';
 
@@ -142,12 +142,14 @@ function renderTabs() {
     const x = el('span', 'x', t.dirty ? '●' : '×');
     x.setAttribute('aria-hidden', 'true');
     d.append(el('span', 't', tabTitle(t)), x);
-    d.onmousedown = (e) => {
-      if (e.button === 1) {
-        e.preventDefault();
-        closeTab(t);
-      } else if (e.button === 0 && !e.target.classList.contains('x')) activate(t);
-    };
+    d.onmousedown = (e) =>
+      tabMouseDown(e, {
+        select: () => {
+          activate(t);
+          view.focus();
+        },
+        close: () => closeTab(t),
+      });
     d.querySelector('.x').onclick = (e) => {
       e.stopPropagation();
       closeTab(t);
@@ -217,7 +219,7 @@ function initTabs() {
     const i = S.tabs.indexOf(S.active);
     const to = { ArrowLeft: (i + n - 1) % n, ArrowRight: (i + 1) % n, Home: 0, End: n - 1 }[e.key];
     if (e.ctrlKey || e.altKey) return;
-    if (e.key === 'Delete') closeTab(S.active);
+    if (e.key === 'Delete') closeFromStrip(() => closeTab(S.active, false), () => bar.querySelector('.tab.on')?.focus());
     else if (to !== undefined) activate(S.tabs[to], false);
     else if (e.key === 'Enter' || e.key === ' ') view.focus();
     else return;
@@ -305,14 +307,14 @@ function updateStatus() {
   }, 150);
 }
 
-function newTab(opts = {}) {
+function newTab(opts = {}, focus = true) {
   const t = makeTab(opts);
   S.tabs.push(t);
-  activate(t);
+  activate(t, focus);
   return t;
 }
 
-async function closeTab(t) {
+async function closeTab(t, focus = true) {
   if (isDirty(t)) {
     if (t.path && S.autosave && !t.conflict) {
       await saveTab(t, { auto: true });
@@ -329,8 +331,8 @@ async function closeTab(t) {
   clearTimeout(t.autoTimer);
   if (S.active === t) {
     S.active = null;
-    if (!S.tabs.length) newTab();
-    else activate(S.tabs[Math.min(i, S.tabs.length - 1)]);
+    if (!S.tabs.length) newTab({}, focus);
+    else activate(S.tabs[Math.min(i, S.tabs.length - 1)], focus);
   } else afterTabChange();
 }
 

@@ -80,6 +80,21 @@ export function tabScrollStep(tabs, strip, dir, pad) {
   return t ? t.left - (strip.left + pad) : 0;
 }
 
+// A mouse press on a tab. It must not move focus to the tab strip, where Delete closes the file.
+export function tabMouseDown(e, { select, close }) {
+  if (e.button !== 0 && e.button !== 1) return;
+  e.preventDefault();
+  if (e.button === 1) close();
+  // The close button acts on click.
+  else if (!e.target.classList.contains('x')) select();
+}
+
+// Delete on a tab: closing (or cancelling) leaves focus on the strip, so another Delete cannot edit text.
+export async function closeFromStrip(close, focusTab) {
+  await close();
+  focusTab();
+}
+
 export const tabIsDirty = (path, doc, savedDoc) => (path ? !doc.eq(savedDoc) : doc.length > 0);
 
 // The session as saved to disk. Each tab's `state` must be current; unsaved text goes to recovery files.

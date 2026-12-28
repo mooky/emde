@@ -182,7 +182,7 @@ body.nosidebar #sidebar { display: none; }
 .cm-tblw { overflow-x: auto; margin: .4em 0; }
 .cm-tblw table { border-collapse: collapse; font-size: .95em; }
 .cm-tblw th, .cm-tblw td { border-bottom: 1px solid var(--line); padding: 5px 36px 5px 0; }
-.cm-tblw th { color: var(--muted); font-size: .88em; font-weight: 600; }
+.cm-tblw th { text-align: left; color: var(--muted); font-size: .88em; font-weight: 600; }
 .cm-tblw code { font-family: var(--mono); background: var(--code-bg); padding: 1px 4px; border-radius: 3px; font-size: .9em; }
 .cm-tblw a { color: var(--accent); }
 
