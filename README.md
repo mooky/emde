@@ -9,7 +9,7 @@ A small, fast Markdown editor for Windows with live preview. It is a single `emd
 ## Features
 
 - **Live preview.** Markdown markup is hidden except where you are editing. Headings, emphasis, links, task lists, tables, images and fenced code are rendered in place. `Ctrl+/` switches to source mode.
-- **Mermaid diagrams**, rendered natively and drawn in a hand-sketched style.
+- **Mermaid diagrams**, rendered natively and drawn in a hand-sketched style, or in [theme colours](#diagram-themes).
 - **Tabs and one window.** Opening another file while emde is running adds a tab to the existing window.
 - **Sidebar** with a file tree, an article list with previews (sort by name or modified date) and a document outline.
 - **Autosave** for files that have a path (can be turned off), with unsaved text recovered and the session restored at the next start.
@@ -17,6 +17,54 @@ A small, fast Markdown editor for Windows with live preview. It is a single `emd
 - **Themes:** System, Light and Dark.
 - **Slim title bar** holding the tabs and window buttons, with Windows 11 snap layouts.
 - **Drag and drop** files, folders and images onto the window.
+
+### Diagram themes
+
+A diagram follows the app's light or dark theme and is drawn by hand. Name a `theme` or set `themeVariables` and it is drawn in those colours instead, without the sketch style, on the theme's own background. It then looks the same in light and dark mode.
+
+Name a theme in the diagram's frontmatter:
+
+````markdown
+```mermaid
+---
+config:
+  theme: forest
+---
+flowchart LR
+  Draft --> Review --> Published
+```
+````
+
+or in an init directive on the first line:
+
+````markdown
+```mermaid
+%%{init: {'theme': 'neutral'}}%%
+sequenceDiagram
+  Alice->>Bob: Hello
+  Bob-->>Alice: Hi
+```
+````
+
+To choose your own colours, start from the `base` theme and override its variables:
+
+````markdown
+```mermaid
+---
+config:
+  theme: base
+  themeVariables:
+    primaryColor: "#ffd8a8"
+    primaryBorderColor: "#e8590c"
+    primaryTextColor: "#212529"
+    lineColor: "#495057"
+---
+flowchart LR
+  Idea --> Plan --> Ship
+```
+````
+
+The themes are `default`, `base`, `dark`, `forest`, `neutral`, `neo`, `neo-dark`, `redux`, `redux-dark`, `redux-color` and `redux-dark-color`. Any other name gives the `default` theme. HTML labels (`htmlLabels`) are always off.
 
 ### Keyboard shortcuts
 
