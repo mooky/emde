@@ -1,10 +1,11 @@
-//! Embeds the manifest and assets/emde.ico in the executable. The MSVC linker takes compiled resource (.res)
+//! Embeds the manifest, assets/emde.ico and the version information in the executable. The MSVC linker takes compiled resource (.res)
 //! files directly, so this writes one itself instead of needing rc.exe or a crate.
 
 use std::{env, fs, path::PathBuf};
 
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
+const RT_VERSION: u16 = 16;
 /// The icon group's resource id; main.rs loads the window icons by it.
 const ICON_ID: u16 = 1;
 
@@ -38,10 +39,69 @@ fn main() {
         group.extend_from_slice(&(i + 1).to_le_bytes());
     }
     push(&mut res, RT_GROUP_ICON, ICON_ID, 0x1030, &group);
+    push(&mut res, RT_VERSION, 1, 0x0030, &version_info());
 
-    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("icon.res");
-    fs::write(&out, res).expect("write icon.res");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("resources.res");
+    fs::write(&out, res).expect("write resources.res");
     println!("cargo:rustc-link-arg-bins={}", out.display());
+}
+
+/// The VS_VERSIONINFO block behind the exe's file properties, with the version from Cargo.toml.
+fn version_info() -> Vec<u8> {
+    let version = env::var("CARGO_PKG_VERSION").unwrap();
+    let part = |name: &str| env::var(name).unwrap().parse::<u32>().unwrap();
+    let high = part("CARGO_PKG_VERSION_MAJOR") << 16 | part("CARGO_PKG_VERSION_MINOR");
+    let low = part("CARGO_PKG_VERSION_PATCH") << 16;
+    // VS_FIXEDFILEINFO: signature, structure version, file and product version, flags mask,
+    // flags, OS (Windows NT), type (application), subtype and date.
+    let fixed: Vec<u8> = [0xFEEF_04BD, 0x0001_0000, high, low, high, low, 0x3F, 0, 0x0004_0004, 1, 0, 0, 0]
+        .iter()
+        .flat_map(|v: &u32| v.to_le_bytes())
+        .collect();
+    let strings: Vec<Vec<u8>> = [
+        ("FileDescription", "emde"),
+        ("FileVersion", version.as_str()),
+        ("InternalName", "emde"),
+        ("LegalCopyright", "MIT License"),
+        ("OriginalFilename", "emde.exe"),
+        ("ProductName", "emde"),
+        ("ProductVersion", version.as_str()),
+    ]
+    .iter()
+    .map(|(key, value)| {
+        let value = utf16(value);
+        // A string's value length is counted in UTF-16 units, not bytes.
+        block(key, 1, value.len() / 2, &value, &[])
+    })
+    .collect();
+    // US English, Unicode: the key of the string table and the matching translation entry.
+    let table = block("040904B0", 1, 0, &[], &strings);
+    let translation = block("Translation", 0, 4, &[0x09, 0x04, 0xB0, 0x04], &[]);
+    let children = [block("StringFileInfo", 1, 0, &[], &[table]), block("VarFileInfo", 1, 0, &[], &[translation])];
+    block("VS_VERSION_INFO", 0, fixed.len(), &fixed, &children)
+}
+
+/// A null-terminated UTF-16 string.
+fn utf16(text: &str) -> Vec<u8> {
+    text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect()
+}
+
+/// One node of the version block: length, value length, type, key, value, then the children,
+/// with the value and every child starting on a 4-byte boundary.
+fn block(key: &str, kind: u16, value_length: usize, value: &[u8], children: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = vec![0, 0];
+    out.extend_from_slice(&(value_length as u16).to_le_bytes());
+    out.extend_from_slice(&kind.to_le_bytes());
+    out.extend(utf16(key));
+    out.resize(out.len().next_multiple_of(4), 0);
+    out.extend_from_slice(value);
+    for child in children {
+        out.resize(out.len().next_multiple_of(4), 0);
+        out.extend_from_slice(child);
+    }
+    let length = out.len() as u16;
+    out[..2].copy_from_slice(&length.to_le_bytes());
+    out
 }
 
 fn push(res: &mut Vec<u8>, kind: u16, id: u16, flags: u16, data: &[u8]) {

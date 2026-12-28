@@ -1,0 +1,66 @@
+name: Prepare release
+
+# Run by hand on main. Bumps the version and opens the release pull request; see docs/RELEASING.md.
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Which part of the version to raise
+        required: true
+        type: choice
+        options: [patch, minor, major]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prepare-release
+
+jobs:
+  pull-request:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # push the release branch
+      pull-requests: write # open the pull request
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.18.0
+          package-manager-cache: false
+      - name: Bump the version and open the pull request
+        env:
+          BUMP: ${{ inputs.bump }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(node tools/version.mjs bump "$BUMP")
+          tag="v$version"
+          branch="release/$tag"
+          # Fails if the lock file no longer matches Cargo.toml, so no dependency can have moved.
+          cargo metadata --locked --format-version 1 > /dev/null
+          if [ -n "$(git ls-remote origin "refs/tags/$tag")" ]; then
+            echo "::error::Tag $tag already exists."
+            exit 1
+          fi
+          if [ -n "$(git ls-remote origin "refs/heads/$branch")" ]; then
+            echo "::error::Branch $branch already exists. Merge its pull request, or delete the branch and run again."
+            exit 1
+          fi
+          notes=$(gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+            -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" --jq .body)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git commit -m "Release $tag" -- Cargo.toml Cargo.lock package.json package-lock.json
+          gh auth setup-git
+          git push origin "$branch"
+          printf '%s\n\n%s\n\n%s\n' \
+            "Raises the version to $version. Merging this creates the $tag tag and builds a draft release (docs/RELEASING.md)." \
+            "CI does not start by itself on this pull request: select \"Approve workflows to run\" below." \
+            "$notes" > "$RUNNER_TEMP/body.md"
+          gh pr create --base main --head "$branch" --title "Release $tag" --body-file "$RUNNER_TEMP/body.md"

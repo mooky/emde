@@ -27,3 +27,5 @@ jobs:
       # The Rust binary embeds ui/dist, so the UI build has to come first.
       - run: cargo build --locked
       - run: cargo test --locked
+      # A dependency without a license text should fail here, not when releasing.
+      - run: node tools/notices.mjs target/THIRD-PARTY-NOTICES.txt
