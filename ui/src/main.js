@@ -8,6 +8,7 @@ import {
   restoreTabs, sessionData, tabIsDirty, tabScrollStep, tabMouseDown, closeFromStrip, tabCloser,
 } from './logic.js';
 import { call, onHost, send } from './host.js';
+import { onLinkClick } from './links.js';
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => {
@@ -931,18 +932,7 @@ async function init() {
   });
 
   view = new EditorView({ parent: $('editor'), state: makeState('') });
-  $('editor').addEventListener(
-    'click',
-    (e) => {
-      const a = e.target.closest?.('[data-url]');
-      if (a && (e.ctrlKey || e.metaKey)) {
-        e.preventDefault();
-        e.stopPropagation();
-        openLink(a.dataset.url);
-      }
-    },
-    true,
-  );
+  $('editor').addEventListener('click', (e) => onLinkClick(e, openLink), true);
 
   for (const m of SIDE_MODES) $('side-' + m).onclick = () => setSidebar(true, m);
   $('side-toggle').onmousedown = (e) => e.preventDefault(); // keep the editor focused
