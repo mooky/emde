@@ -43,9 +43,7 @@ const el = (tag, cls, text) => {
 
 /* ---------- helpers ---------- */
 
-function isAbsPath(p) {
-  return /^[a-zA-Z]:[\\/]/.test(p) || p.startsWith('\\\\');
-}
+const DRIVE_PATH = /^[a-zA-Z]:[\\/]/;
 
 export function imageUrl(src) {
   let s = src.trim();
@@ -57,12 +55,14 @@ export function imageUrl(src) {
     s = decodeURI(s);
   } catch {}
   s = s.replace(/[?#].*$/, '');
+  if (/^[\\/]{2}/.test(s)) return null; // only drive letter paths are loaded
   let full = s;
-  if (!isAbsPath(s)) {
+  if (!DRIVE_PATH.test(s)) {
     if (!env.docDir) return null;
     full = env.docDir.replace(/[\\/]+$/, '') + '\\' + s.replace(/^\.[\\/]/, '');
   }
   full = full.replace(/\//g, '\\');
+  if (!DRIVE_PATH.test(full)) return null;
   return 'http://emde.localhost/file/' + encodeURIComponent(full);
 }
 

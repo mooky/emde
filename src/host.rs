@@ -39,9 +39,29 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-/// Serve a local image referenced from a document. Images only.
-pub fn serve_local_image(enc: &str) -> Option<(&'static str, Vec<u8>)> {
-    let path = std::path::PathBuf::from(percent_decode(enc));
+/// DOS device names are devices in any folder, whatever extension follows.
+fn is_device_name(component: &str) -> bool {
+    let stem = component.split('.').next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
+    match stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT")) {
+        Some(n) => n.chars().count() == 1 && "0123456789¹²³".contains(n),
+        None => ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str()),
+    }
+}
+
+/// Whether `path` names a file under a drive letter. A test of the text alone, so that a refused
+/// path never reaches the filesystem.
+fn is_drive_path(path: &str) -> bool {
+    matches!(path.as_bytes(), [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic())
+        && path[3..].split(['\\', '/']).all(|c| !c.contains(':') && !is_device_name(c))
+}
+
+/// The file and content type behind an image request, or None if it must not be opened.
+fn image_request(enc: &str) -> Option<(std::path::PathBuf, &'static str)> {
+    let decoded = percent_decode(enc);
+    if !is_drive_path(&decoded) {
+        return None;
+    }
+    let path = std::path::PathBuf::from(decoded);
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     let mime = match ext.as_str() {
         "png" => "image/png",
@@ -54,6 +74,12 @@ pub fn serve_local_image(enc: &str) -> Option<(&'static str, Vec<u8>)> {
         "svg" => "image/svg+xml",
         _ => return None,
     };
+    Some((path, mime))
+}
+
+/// Serve a local image referenced from a document. Images only.
+pub fn serve_local_image(enc: &str) -> Option<(&'static str, Vec<u8>)> {
+    let (path, mime) = image_request(enc)?;
     let data = std::fs::read(&path).ok()?;
     Some((mime, data))
 }
@@ -451,6 +477,64 @@ mod tests {
         assert_eq!(serve_local_image(s(&t.file("note.md", "x"))), None);
         assert_eq!(serve_local_image(s(&t.file("noext", "x"))), None);
         assert_eq!(serve_local_image(s(&t.path().join("missing.png"))), None);
+    }
+
+    #[test]
+    fn serve_local_image_wants_a_drive_letter_path() {
+        let t = TempDir::new();
+        let png = t.file("a.png", b"img");
+        // The same local file, spelled as a device path.
+        assert_eq!(serve_local_image(&format!(r"\\?\{}", s(&png))), None);
+        assert!(serve_local_image(&s(&png).replace('\\', "/")).is_some());
+    }
+
+    #[test]
+    fn image_requests_accept_drive_letter_paths() {
+        for yes in [
+            r"C:\a.png",
+            "d:/p/a.png",
+            r"C:\d/..\e\.\a b.png",
+            r"C:\d\\a.png",
+            "C%3A%5Cd%5Ca.png",
+            r"C:\console\com10.png",
+        ] {
+            assert!(image_request(yes).is_some(), "{yes}");
+        }
+    }
+
+    /// Only the path check runs here: nothing is opened.
+    #[test]
+    fn image_requests_refuse_everything_else() {
+        for no in [
+            r"\\host.invalid\s\a.png",
+            "//host.invalid/s/a.png",
+            r"\/host.invalid/s/a.png",
+            r"/\host.invalid/s/a.png",
+            "%5C%5Chost.invalid%5Cs%5Ca.png",
+            "%5c%2Fhost.invalid%2fs%5ca.png",
+            r"\\?\C:\a.png",
+            r"\\?\UNC\host.invalid\s\a.png",
+            r"\\?\Volume{0}\a.png",
+            r"\\.\pipe\a.png",
+            r"\\.\C:\a.png",
+            r"\??\C:\a.png",
+            r"\??\UNC\host.invalid\s\a.png",
+            "%255C%255Chost.invalid%255Cs%255Ca.png",
+            r"UNC\host.invalid\s\a.png",
+            r"\a.png",
+            "a.png",
+            "C:a.png",
+            r"C:\a.txt:b.png",
+            r"C:\d\NUL.png",
+            r"C:\d\con .x.png",
+            r"C:\d\COM1.png",
+            "C:/d/lpt%C2%B9.png",
+            r"C:\aux\..\CONOUT$.png",
+            " C:\\a.png",
+            "",
+        ] {
+            assert_eq!(image_request(no), None, "{no}");
+        }
     }
 
     #[test]

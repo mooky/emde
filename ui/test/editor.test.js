@@ -31,6 +31,32 @@ test('image URLs are served locally and remote images are blocked', () => {
   assert.equal(imageUrl('a.png'), null);
 });
 
+test('images are only requested for drive letter paths', () => {
+  const served = (p) => 'http://emde.localhost/file/' + encodeURIComponent(p);
+  env.docDir = 'C:\\d';
+  assert.equal(imageUrl('d:/p.png'), served('d:\\p.png'));
+  assert.equal(imageUrl('../p.png'), served('C:\\d\\..\\p.png'));
+  const refused = [
+    '\\\\host.invalid\\s\\a.png',
+    '//host.invalid/s/a.png',
+    '\\/host.invalid/s/a.png',
+    '/\\host.invalid/s/a.png',
+    '<\\\\host.invalid\\s\\a.png>',
+    '%5C%5Chost.invalid%5Cs%5Ca.png',
+    '%5c/host.invalid/s/a.png',
+    'file://\\\\host.invalid\\s\\a.png',
+    'file:///%5C%5Chost.invalid%5Cs%5Ca.png',
+    '\\\\?\\C:\\a.png',
+    '\\\\?\\UNC\\host.invalid\\s\\a.png',
+    '\\\\.\\pipe\\a.png',
+    '%5C%5C.%5Cpipe%5Ca.png',
+  ];
+  for (const src of refused) assert.equal(imageUrl(src), null, src);
+  env.docDir = '\\\\host.invalid\\s';
+  assert.equal(imageUrl('a.png'), null);
+  env.docDir = '';
+});
+
 test('diagrams are sketched unless they ask for another look', () => {
   assert.equal(wantsSketch('flowchart TD'), true);
   assert.equal(wantsSketch('---\nconfig:\n  look: classic\n---\nflowchart TD'), false);
