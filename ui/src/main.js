@@ -89,9 +89,9 @@ function makeState(text) {
   return EditorState.create({ doc: text, extensions: baseExtensions({ onChange, source: S.source }) });
 }
 
-function makeTab({ id, path = null, text = '', eol = '\n', mtime = 0 }) {
+function makeTab({ id, path = null, text = '', eol = '\n', bom = false, mtime = 0 }) {
   const state = makeState(text);
-  return { id: id || uid(), path, eol, mtime, state, savedDoc: state.doc, dirty: false, conflict: false, scroll: 0, recTimer: 0, autoTimer: 0 };
+  return { id: id || uid(), path, eol, bom, mtime, state, savedDoc: state.doc, dirty: false, conflict: false, scroll: 0, recTimer: 0, autoTimer: 0 };
 }
 
 function tabTitle(t) {
@@ -395,7 +395,7 @@ async function saveTab(t, { as = false, auto = false } = {}) {
   }
   const doc = docOf(t);
   const text = t.eol === '\r\n' ? doc.toString().replace(/\n/g, '\r\n') : doc.toString();
-  const r = await call('write_file', { path, text });
+  const r = await call('write_file', { path, text, bom: t.bom });
   if (!r.ok) {
     if (!auto) await ask(`Could not save: ${r.error}`, ['OK']);
     return false;
@@ -416,12 +416,30 @@ async function saveTab(t, { as = false, auto = false } = {}) {
   return true;
 }
 
+// Messages about files that could not be opened. Not awaited, so that start-up carries on and the window
+// is shown; those not yet dismissed are listed together.
+const failures = [];
+function openFailed(path, error) {
+  const shown = failures.push(`Could not open ${baseName(path)}: ${error}`);
+  ask(failures.join('\n\n'), ['OK']).then(() => {
+    if (failures.length === shown) failures.length = 0;
+  });
+}
+
 async function reloadTab(t) {
   const r = await call('read_file', { path: t.path });
-  if (!r.ok) return false;
+  if (!r.ok) {
+    // The file is no longer text emde can read: say so once, and keep autosave away from it.
+    if (r.refused) {
+      if (!t.conflict) openFailed(t.path, r.error);
+      t.conflict = true;
+    }
+    return false;
+  }
   const text = r.text.replace(/\r\n?/g, '\n');
   const st = makeState(text);
   t.eol = r.text.includes('\r\n') ? '\r\n' : '\n';
+  t.bom = r.bom;
   t.mtime = r.mtime;
   t.savedDoc = st.doc;
   t.dirty = false;
@@ -446,12 +464,12 @@ async function openPath(path, { quiet = false } = {}) {
   }
   const r = await call('read_file', { path });
   if (!r.ok) {
-    if (!quiet) await ask(`Could not open ${baseName(path)}: ${r.error}`, ['OK']);
+    if (!quiet) openFailed(path, r.error);
     return null;
   }
   const only = S.tabs.length === 1 ? S.tabs[0] : null;
   const reuse = only && !only.path && !isDirty(only) ? only : null;
-  const t = makeTab({ path, text: r.text, eol: r.text.includes('\r\n') ? '\r\n' : '\n', mtime: r.mtime });
+  const t = makeTab({ path, text: r.text, eol: r.text.includes('\r\n') ? '\r\n' : '\n', bom: r.bom, mtime: r.mtime });
   t.state = t.state.update({ selection: { anchor: openCaret(t.state.doc, 0) } }).state;
   S.tabs.push(t);
   if (reuse) {
@@ -891,7 +909,7 @@ async function restoreSession() {
   S.sort = s.sort === 'modified' ? 'modified' : 'name';
   S.theme = THEMES.includes(s.theme) ? s.theme : 'system';
   if (Number.isFinite(s.sideWidth)) S.sideWidth = s.sideWidth;
-  const { tabs, active, unread } = await restoreTabs(
+  const { tabs, active, unread, refused } = await restoreTabs(
     s,
     (path) => call('read_file', { path }),
     (rid) => call('recovery_read', { rid }),
@@ -911,6 +929,7 @@ async function restoreSession() {
     env.docDir = t.path ? dirName(t.path) : '';
     view.setState(t.state);
   }
+  for (const x of refused) openFailed(x.path, x.error);
 }
 
 /* ---------- links ---------- */
