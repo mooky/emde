@@ -200,7 +200,11 @@ class MermaidWidget extends WidgetType {
         const svg = wrap.querySelector('svg');
         if (svg) {
           uniquifyIds(svg);
-          if (wantsSketch(this.src)) sketch(svg, this.src);
+          // A diagram that names a theme keeps its colors, on that theme's background.
+          if (r.card) {
+            wrap.classList.add('themed');
+            wrap.style.backgroundColor = r.card;
+          } else if (wantsSketch(this.src)) sketch(svg, this.src);
         }
       } else {
         wrap.classList.add('err');

@@ -258,20 +258,48 @@ fn is_external_url(u: &str) -> bool {
         && !u.contains(['\r', '\n', '"', ' '])
 }
 
-fn render_mermaid(src: &str, dark: bool) -> Result<String, String> {
-    use merman::{MermaidEngine, Renderer, SourcePresentationConfig};
-    let cfg = SourcePresentationConfig::from_value(json!({
+/// A rendered diagram. `card` is the theme's background color, set only when the diagram names
+/// its own `theme` or `themeVariables`; the UI then keeps those colors instead of sketching.
+struct Diagram {
+    svg: String,
+    card: Option<String>,
+}
+
+fn mermaid_engine(dark: bool) -> merman::MermaidEngine {
+    let cfg = merman::SourcePresentationConfig::from_value(json!({
         "theme": if dark { "dark" } else { "default" },
         "htmlLabels": false,
         "flowchart": { "htmlLabels": false },
         "fontFamily": "Segoe UI, sans-serif",
+        // HTML labels would let a document put remote images in the SVG.
+        "secure": ["htmlLabels"],
     }));
-    let r = Renderer::new().with_presentation_engine(MermaidEngine::new().with_site_config(cfg));
+    merman::MermaidEngine::new().with_site_config(cfg)
+}
+
+/// The background of the theme the diagram asks for, or None if it asks for none.
+fn theme_card(src: &str) -> Option<String> {
+    let meta = mermaid_engine(false).parse_metadata_sync(src).ok()?;
+    let authored = meta.config.as_value();
+    // merman copies a lone `fontFamily` into `themeVariables`; that is not a choice of colors.
+    let themed = authored.get("theme").is_some()
+        || authored["themeVariables"]
+            .as_object()
+            .is_some_and(|v| v.keys().any(|k| k != "fontFamily" || authored.get("fontFamily").is_none()));
+    let background = meta.effective_config.as_config().get_str("themeVariables.background");
+    themed.then(|| background.unwrap_or("white").to_string())
+}
+
+fn render_mermaid(src: &str, dark: bool) -> Result<Diagram, String> {
     let src = src.to_string();
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || r.render_svg(&src)))
-        .map_err(|_| "renderer panicked".to_string())?
-        .map(|o| o.svg().to_string())
-        .map_err(|e| e.to_string())
+    std::panic::catch_unwind(move || {
+        let card = theme_card(&src);
+        // A themed diagram starts from the light theme, so it looks the same in both app modes.
+        let engine = mermaid_engine(dark && card.is_none());
+        let out = merman::Renderer::new().with_presentation_engine(engine).render_svg(&src);
+        out.map(|o| Diagram { svg: o.svg().to_string(), card }).map_err(|e| e.to_string())
+    })
+    .map_err(|_| "renderer panicked".to_string())?
 }
 
 impl Host {
@@ -350,7 +378,7 @@ impl Host {
                     json!(null)
                 }
                 "mermaid" => match render_mermaid(&s("src"), msg["dark"].as_bool().unwrap_or(false)) {
-                    Ok(svg) => json!({ "ok": true, "svg": svg }),
+                    Ok(d) => json!({ "ok": true, "svg": d.svg, "card": d.card }),
                     Err(e) => json!({ "ok": false, "error": e }),
                 },
                 "open_external" => {
@@ -527,7 +555,49 @@ mod tests {
 
     #[test]
     fn mermaid_renders_svg_or_reports_an_error() {
-        assert!(render_mermaid("flowchart TD\n  A-->B", false).unwrap().contains("<svg"));
+        assert!(render_mermaid("flowchart TD\n  A-->B", false).unwrap().svg.contains("<svg"));
         assert!(render_mermaid("this is not a diagram", true).is_err());
+    }
+
+    #[test]
+    fn a_diagram_that_names_a_theme_gets_that_themes_background() {
+        let card = |head: &str| {
+            let src = format!("{head}\nflowchart TD\n  A-->B");
+            let (light, dark) = (render_mermaid(&src, false).unwrap(), render_mermaid(&src, true).unwrap());
+            assert_eq!(light.card, dark.card, "{head}");
+            if light.card.is_some() {
+                assert_eq!(light.svg, dark.svg, "{head}");
+            }
+            light.card
+        };
+        assert_eq!(card("---\nconfig:\n  theme: forest\n---").as_deref(), Some("white"));
+        assert_eq!(card("%%{init: {'theme': 'dark'}}%%").as_deref(), Some("#333"));
+        assert_eq!(card("%%{init: {'themeVariables': {'primaryColor': '#f00'}}}%%").as_deref(), Some("white"));
+        let own = "%%{init: {'theme': 'base', 'themeVariables': {'background': '#000'}}}%%";
+        assert_eq!(card(own).as_deref(), Some("#000"));
+        for plain in ["", "%%{init: {'look': 'classic'}}%%", "%%{init: {'fontFamily': 'Arial'}}%%"] {
+            assert_eq!(card(plain), None, "{plain}");
+        }
+    }
+
+    #[test]
+    fn a_document_cannot_turn_html_labels_on() {
+        let image = "<img src='https://example.com/x.png'>";
+        let diagrams = [
+            format!("flowchart TD\n  A[\"{image}\"]-->|\"{image}\"|B"),
+            format!("classDiagram\n  class A[\"{image}\"]"),
+            format!("stateDiagram-v2\n  state \"{image}\" as a\n  [*] --> a"),
+        ];
+        let heads = [
+            "%%{init: {'htmlLabels': true}}%%",
+            "%%{init: {'flowchart': {'htmlLabels': true}, 'class': {'htmlLabels': true}}}%%",
+            "---\nconfig:\n  htmlLabels: true\n  flowchart:\n    htmlLabels: true\n  secure: []\n---",
+        ];
+        for head in heads {
+            for diagram in &diagrams {
+                let svg = render_mermaid(&format!("{head}\n{diagram}"), false).unwrap().svg;
+                assert!(!svg.contains("<foreignObject") && !svg.contains("<img"), "{head}\n{diagram}\n{svg}");
+            }
+        }
     }
 }
