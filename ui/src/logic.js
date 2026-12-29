@@ -102,6 +102,10 @@ export function inTurn(run) {
   return turn;
 }
 
+// The text a save should write, or null if the tab was closed while the save waited: a closed tab's
+// stored state is stale.
+export const openDoc = (tabs, t, docOf) => (tabs.includes(t) ? docOf(t) : null);
+
 // The `settle` of `tabCloser`. Text typed while a save is writing leaves the tab dirty, so it saves again
 // until there is nothing left. `ask` answers 0 to save, 1 to discard, anything else to cancel.
 export function tabSettler({ save, isDirty, autosaves, ask }) {

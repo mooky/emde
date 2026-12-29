@@ -5,7 +5,7 @@ import { env, refreshFx, revealFx, revealed, sourceMode } from './livepreview.js
 import { previewText } from './preview.js';
 import {
   IMG_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
-  restoreTabs, sessionData, tabIsDirty, tabScrollStep, tabMouseDown, closeFromStrip, tabCloser, inTurn, tabSettler,
+  restoreTabs, sessionData, tabIsDirty, tabScrollStep, tabMouseDown, closeFromStrip, tabCloser, inTurn, tabSettler, openDoc,
 } from './logic.js';
 import { call, onHost, send } from './host.js';
 import { onLinkClick } from './links.js';
@@ -388,7 +388,8 @@ async function writeTab(t, { as = false, auto = false } = {}) {
       if (r !== 0) return false;
     }
   }
-  const doc = docOf(t);
+  const doc = openDoc(S.tabs, t, docOf);
+  if (!doc) return true; // closed while this save waited
   const text = t.eol === '\r\n' ? doc.toString().replace(/\n/g, '\r\n') : doc.toString();
   const r = await call('write_file', { path, text, bom: t.bom });
   if (!r.ok) {
