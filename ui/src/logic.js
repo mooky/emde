@@ -124,6 +124,7 @@ export function sessionData(tabs, active, settings, unread = []) {
         id: t.id,
         path: t.path,
         eol: t.eol,
+        bom: t.bom,
         mtime: t.mtime,
         dirty: tabIsDirty(t.path, t.state.doc, t.savedDoc),
         sel: t.state.selection.main.head,
@@ -136,7 +137,7 @@ export function sessionData(tabs, active, settings, unread = []) {
 }
 
 // The tabs to reopen from a saved session, in order, the index of the active one (-1 if it is gone), and
-// the `unread` entries for `sessionData`. `readFile` and `readRecovery` are the native calls.
+// the `unread` entries for `sessionData`, and the files that were `refused` as not UTF-8. `readFile` and `readRecovery` are the native calls.
 export async function restoreTabs(session, readFile, readRecovery) {
   const entries = session.tabs || [];
   const recs = [];
@@ -145,6 +146,7 @@ export async function restoreTabs(session, readFile, readRecovery) {
   const samePath = (x, test) => entries.some((y, j) => y !== x && y.path === x.path && test(y, j));
   const tabs = [];
   const unread = [];
+  const refused = [];
   let active = -1;
   let activeEntry = entries[session.active];
   for (const [i, x] of entries.entries()) {
@@ -165,7 +167,8 @@ export async function restoreTabs(session, readFile, readRecovery) {
       path = null;
     }
     const r = path ? await readFile(path) : null;
-    const tab = { id, path: null, text: rec, savedText: '', eol: '\n', mtime: 0, conflict: false, sel: x.sel || 0 };
+    if (r?.refused) refused.push({ path, error: r.error });
+    const tab = { id, path: null, text: rec, savedText: '', eol: '\n', bom: !!x.bom, mtime: 0, conflict: false, sel: x.sel || 0 };
     if (r?.ok) {
       const disk = r.text.replace(/\r\n?/g, '\n');
       // Changed on disk under unsaved text: keep the old mtime, so that saving asks before overwriting.
@@ -175,6 +178,7 @@ export async function restoreTabs(session, readFile, readRecovery) {
         text: rec ?? r.text,
         savedText: r.text,
         eol: r.text.includes('\r\n') ? '\r\n' : '\n',
+        bom: !!r.bom,
         mtime: conflict ? x.mtime : r.mtime,
         conflict,
       });
@@ -186,5 +190,5 @@ export async function restoreTabs(session, readFile, readRecovery) {
     if (x === activeEntry) active = tabs.length;
     tabs.push(tab);
   }
-  return { tabs, active, unread };
+  return { tabs, active, unread, refused };
 }

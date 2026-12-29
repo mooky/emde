@@ -234,3 +234,23 @@ test('a cancelled close keeps the tab and can be asked again, and other tabs clo
   await again;
   assert.deepEqual(tabs, ['c']);
 });
+
+test('a file that is no longer UTF-8 is not restored to its path, and is reported', async () => {
+  const tabs = [openTab('a', 'C:\\a.md', 'mine \ufffd', { saved: 'x' }), openTab('b', 'C:\\b.md', 'b')];
+  const session = JSON.parse(JSON.stringify(sessionData(tabs, tabs[0], {})));
+  const { tabs: out, refused } = await restoreTabs(
+    session,
+    async () => ({ ok: false, refused: true, error: 'not UTF-8' }),
+    async () => ({ ok: true, text: 'mine \ufffd' }),
+  );
+  // The unsaved text survives as an untitled tab, which autosave never writes.
+  assert.deepEqual(out.map((t) => [t.id, t.path, t.text]), [['a', null, 'mine \ufffd']]);
+  assert.deepEqual(refused.map((x) => x.path), ['C:\\a.md', 'C:\\b.md']);
+});
+
+test('a byte order mark is restored from disk, or from the session when the file is gone', async () => {
+  const tabs = [openTab('a', 'C:\\a.md', 'a'), openTab('b', 'C:\\b.md', 'kept', { saved: 'x' })];
+  for (const t of tabs) t.bom = true;
+  const { tabs: out } = await relaunch(tabs, tabs[0], { 'C:\\a.md': { text: 'a', bom: true, mtime: 5 } }, { b: 'kept' });
+  assert.deepEqual(out.map((t) => [t.path, t.bom]), [['C:\\a.md', true], [null, true]]);
+});

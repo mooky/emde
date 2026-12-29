@@ -222,13 +222,29 @@ fn watch_folder(path: String, proxy: Proxy) {
     });
 }
 
+const BOM: char = '\u{feff}';
+const NOT_UTF8: &str = "it is not UTF-8 text (it may be UTF-16 or ANSI), so emde left it unchanged";
+
+/// A document's text and whether it starts with a byte order mark, or None if it is not UTF-8 text.
+/// UTF-16 without a mark can pass as UTF-8, but holds NUL characters.
+fn decode(bytes: Vec<u8>) -> Option<(String, bool)> {
+    let mut text = String::from_utf8(bytes).ok().filter(|t| !t.contains('\0'))?;
+    let bom = text.starts_with(BOM);
+    if bom {
+        text.remove(0);
+    }
+    Some((text, bom))
+}
+
+/// `refused` marks a file that was read but is not text emde can write back unchanged.
 fn read_file(path: &str) -> Value {
     match std::fs::read(path) {
-        Ok(b) => {
-            let t = String::from_utf8_lossy(&b);
-            let t = t.strip_prefix('\u{feff}').unwrap_or(&t).to_string();
-            json!({ "ok": true, "text": t, "mtime": mtime_ms(std::path::Path::new(path)) })
-        }
+        Ok(b) => match decode(b) {
+            Some((text, bom)) => {
+                json!({ "ok": true, "text": text, "bom": bom, "mtime": mtime_ms(Path::new(path)) })
+            }
+            None => json!({ "ok": false, "refused": true, "error": NOT_UTF8 }),
+        },
         Err(e) => json!({ "ok": false, "error": e.to_string() }),
     }
 }
@@ -241,11 +257,26 @@ fn read_recovery(dir: &Path, rid: &str) -> Value {
     }
 }
 
-fn write_file(path: &str, text: &str) -> Value {
+fn write_file(path: &str, text: &str, bom: bool) -> Value {
     let p = std::path::PathBuf::from(path);
-    match store::write_atomic(&p, text.as_bytes()) {
+    let fail = |error: String| json!({ "ok": false, "error": error });
+    if text.contains('\0') {
+        return fail("the text contains a NUL character".into());
+    }
+    // Whatever the page has open, a file that `read_file` would refuse is never replaced.
+    match std::fs::read(&p) {
+        Ok(b) => {
+            if decode(b).is_none() {
+                return fail("the file there is not UTF-8 text, so emde will not replace it. Save under another name.".into());
+            }
+        }
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return fail(e.to_string()),
+        _ => {}
+    }
+    let data = if bom { format!("{BOM}{text}") } else { text.to_string() };
+    match store::write_atomic(&p, data.as_bytes()) {
         Ok(_) => json!({ "ok": true, "mtime": mtime_ms(&p) }),
-        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+        Err(e) => fail(e.to_string()),
     }
 }
 
@@ -395,7 +426,7 @@ impl Host {
                     json!(d.save_file().map(|p| p.to_string_lossy().to_string()))
                 }
                 "read_file" => read_file(&s("path")),
-                "write_file" => write_file(&s("path"), &s("text")),
+                "write_file" => write_file(&s("path"), &s("text"), msg["bom"].as_bool().unwrap_or(false)),
                 "stat" => stat(&s("path")),
                 "list_dir" => list_dir(&s("path")),
                 "list_articles" => json!(list_articles(&s("path"))),
@@ -553,10 +584,55 @@ mod tests {
         let r = read_file(s(&t.file("a.md", "\u{feff}hi\r\n")));
         assert_eq!(r["ok"], true);
         assert_eq!(r["text"], "hi\r\n");
+        assert_eq!(r["bom"], true);
         assert!(r["mtime"].as_f64().unwrap() > 0.0);
         let missing = read_file(s(&t.path().join("none.md")));
         assert_eq!(missing["ok"], false);
         assert!(missing["error"].is_string());
+    }
+
+    #[test]
+    fn a_bom_is_kept_through_open_and_save() {
+        let t = TempDir::new();
+        for data in ["\u{feff}# Caf\u{e9}\r\n", "# Caf\u{e9}\r\n", "\u{feff}", "\u{feff}\u{feff}two", ""] {
+            let p = t.file("a.md", data);
+            let r = read_file(s(&p));
+            assert_eq!(r["ok"], true, "{data:?}");
+            assert_eq!(write_file(s(&p), r["text"].as_str().unwrap(), r["bom"].as_bool().unwrap())["ok"], true);
+            assert_eq!(std::fs::read(&p).unwrap(), data.as_bytes(), "{data:?}");
+        }
+    }
+
+    #[test]
+    fn files_that_are_not_utf8_are_neither_opened_nor_replaced() {
+        let utf16 = |text: &str, unit: fn(u16) -> [u8; 2]| text.encode_utf16().flat_map(unit).collect::<Vec<u8>>();
+        let cases = [
+            ("UTF-16 LE", utf16("\u{feff}hi \u{e9}\r\n", u16::to_le_bytes)),
+            ("UTF-16 BE", utf16("\u{feff}hi \u{e9}\r\n", u16::to_be_bytes)),
+            ("UTF-16 without a mark", utf16("hi\r\n", u16::to_le_bytes)),
+            ("ANSI", b"caf\xe9 \x93quoted\x94\r\n".to_vec()),
+            ("BOM then ANSI", b"\xef\xbb\xbfcaf\xe9".to_vec()),
+        ];
+        let t = TempDir::new();
+        for (name, data) in cases {
+            let p = t.file("a.md", &data);
+            let r = read_file(s(&p));
+            assert_eq!((&r["ok"], &r["refused"]), (&json!(false), &json!(true)), "{name}");
+            assert!(r.get("text").is_none(), "{name}");
+            for bom in [false, true] {
+                assert_eq!(write_file(s(&p), "new", bom)["ok"], false, "{name}");
+            }
+            assert_eq!(std::fs::read(&p).unwrap(), data, "{name}");
+        }
+        assert_eq!(t.names(), ["a.md"]);
+    }
+
+    #[test]
+    fn write_file_does_not_create_a_file_it_could_not_reopen() {
+        let t = TempDir::new();
+        let p = t.path().join("a.md");
+        assert_eq!(write_file(s(&p), "a\0b", false)["ok"], false);
+        assert!(!p.exists());
     }
 
     #[test]
@@ -570,13 +646,13 @@ mod tests {
     fn write_file_and_stat() {
         let t = TempDir::new();
         let p = t.path().join("a.md");
-        let w = write_file(s(&p), "body");
+        let w = write_file(s(&p), "body", false);
         assert_eq!(w["ok"], true);
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "body");
         assert_eq!(stat(s(&p)), json!({ "mtime": w["mtime"], "exists": true, "isDir": false }));
         assert_eq!(stat(s(t.path()))["isDir"], true);
         assert_eq!(stat(s(&t.path().join("none"))), json!({ "mtime": 0.0, "exists": false, "isDir": false }));
-        assert_eq!(write_file(s(&t.path().join("no").join("a.md")), "x")["ok"], false);
+        assert_eq!(write_file(s(&t.path().join("no").join("a.md")), "x", false)["ok"], false);
     }
 
     #[test]
