@@ -5,7 +5,7 @@ import { env, refreshFx, revealFx, revealed, sourceMode } from './livepreview.js
 import { previewText } from './preview.js';
 import {
   IMG_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
-  restoreTabs, sessionData, tabIsDirty, tabScrollStep, tabMouseDown, closeFromStrip, tabCloser,
+  restoreTabs, sessionData, tabIsDirty, tabScrollStep, tabMouseDown, closeFromStrip, tabCloser, inTurn, tabSettler,
 } from './logic.js';
 import { call, onHost, send } from './host.js';
 import { onLinkClick } from './links.js';
@@ -320,20 +320,15 @@ function newTab(opts = {}, focus = true) {
   return t;
 }
 
+const saveTab = inTurn(writeTab);
+
 // False if the user cancels or the save fails.
-async function settleTab(t) {
-  if (isDirty(t)) {
-    if (t.path && S.autosave && !t.conflict) {
-      await saveTab(t, { auto: true });
-    }
-    if (isDirty(t)) {
-      const r = await ask(`Save changes to ${tabTitle(t)}?`, ['Save', "Don't save", 'Cancel']);
-      if (r === -1 || r === 2) return false;
-      if (r === 0 && !(await saveTab(t))) return false;
-    }
-  }
-  return true;
-}
+const settleTab = tabSettler({
+  save: saveTab,
+  isDirty,
+  autosaves: (t) => t.path && S.autosave && !t.conflict,
+  ask: (t) => ask(`Save changes to ${tabTitle(t)}?`, ['Save', "Don't save", 'Cancel']),
+});
 
 const closeTab = tabCloser(S.tabs, settleTab, (t, i, focus) => {
   clearTimeout(t.recTimer);
@@ -374,7 +369,7 @@ function writeRecovery(t) {
 }
 
 /* ---------- save / open ---------- */
-async function saveTab(t, { as = false, auto = false } = {}) {
+async function writeTab(t, { as = false, auto = false } = {}) {
   let path = t.path;
   if (!path || as) {
     if (auto) return false;

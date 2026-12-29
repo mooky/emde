@@ -89,6 +89,35 @@ export function tabMouseDown(e, { select, close }) {
   else if (!e.target.classList.contains('x')) select();
 }
 
+// Runs `run` for one tab at a time, so that an older save can never land after a newer one.
+// `idle` waits for the runs already requested.
+export function inTurn(run) {
+  const last = new WeakMap();
+  const turn = (t, ...args) => {
+    const p = Promise.resolve(last.get(t)).then(() => run(t, ...args));
+    last.set(t, p.catch(() => {}));
+    return p;
+  };
+  turn.idle = (t) => last.get(t);
+  return turn;
+}
+
+// The `settle` of `tabCloser`. Text typed while a save is writing leaves the tab dirty, so it saves again
+// until there is nothing left. `ask` answers 0 to save, 1 to discard, anything else to cancel.
+export function tabSettler({ save, isDirty, autosaves, ask }) {
+  return async (t) => {
+    await save.idle(t);
+    while (isDirty(t) && autosaves(t)) if (!(await save(t, { auto: true }))) break;
+    if (!isDirty(t)) return true;
+    const r = await ask(t);
+    if (r !== 0) return r === 1;
+    do {
+      if (!(await save(t))) return false;
+    } while (isDirty(t));
+    return true;
+  };
+}
+
 // Closes tabs. `settle` saves or asks about unsaved text and returns false to keep the tab open;
 // `removed` is told where the tab was. A request for a tab that is already closing joins that close.
 export function tabCloser(tabs, settle, removed) {
