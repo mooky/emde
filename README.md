@@ -94,7 +94,9 @@ To build from source you also need:
 
 ## Install
 
-There is no installer. Get the source, [build it](#build-windows), and copy `target\release\emde.exe` wherever you like.
+There is no installer. Download `emde.exe` from [Releases](https://github.com/mooky/emde/releases) and put it wherever you like. `SHA256SUMS.txt` holds its checksum (`Get-FileHash emde.exe`). The exe is not code-signed, so Windows SmartScreen warns on the first run.
+
+Or get the source, [build it](#build-windows), and copy `target\release\emde.exe`.
 
 ```sh
 git clone https://github.com/mooky/emde.git
@@ -139,7 +141,7 @@ npm test
 cargo test --locked
 ```
 
-`npm test` runs the UI unit tests; `cargo test` runs the Rust ones. CI runs both on Windows.
+`npm test` runs the UI and release script unit tests; `cargo test` runs the Rust ones. CI runs both on Windows.
 
 ## Project layout
 
@@ -149,10 +151,11 @@ cargo test --locked
 | `ui/src/` | Editor UI (JavaScript and CSS) |
 | `ui/test/` | UI unit tests |
 | `ui/build.mjs` | esbuild script that writes `ui/dist` |
-| `tools/` | Development scripts that drive the running app, and sample documents |
+| `tools/` | Development and release scripts, and sample documents |
 | `prototypes/` | Early throwaway benchmarks |
 | `licenses/` | Third-party license notices |
 | `docs/screenshots/` | Images used in this README |
+| `docs/RELEASING.md` | [How a release is made](docs/RELEASING.md) |
 
 ## License
 
@@ -164,4 +167,4 @@ Third-party notices:
 - [Rough.js](licenses/roughjs-MIT.txt), MIT License
 - [WebView2 SDK](prototypes/B-webview2/third_party/webview2/LICENSE.txt), used only by the prototypes
 
-Other dependencies are listed in [Cargo.toml](Cargo.toml) and [package.json](package.json) and keep their own licenses.
+Other dependencies are listed in [Cargo.toml](Cargo.toml) and [package.json](package.json) and keep their own licenses. Each release includes `THIRD-PARTY-NOTICES.txt` with all of their license texts.
