@@ -12,6 +12,7 @@ import { css } from '@codemirror/lang-css';
 import { html } from '@codemirror/lang-html';
 import { rust } from '@codemirror/lang-rust';
 import { yaml } from '@codemirror/lang-yaml';
+import { frontMatter, reparseNewFrontMatter } from './frontmatter.js';
 import { blockField, livePlugin, revealOnInput, revealed, sourceMode } from './livepreview.js';
 
 export const modeComp = new Compartment();
@@ -27,6 +28,9 @@ const codeLanguages = [
   L('rust', ['rs'], () => rust()),
   L('yaml', ['yml', 'toml'], () => yaml()),
 ];
+
+export const markdownSupport = markdown({ base: markdownLanguage, codeLanguages, extensions: frontMatter });
+reparseNewFrontMatter(markdownSupport.language.parser);
 
 function wrapSel(mark) {
   return (view) => {
@@ -61,7 +65,7 @@ export function baseExtensions({ onChange, source }) {
     highlightSpecialChars(),
     EditorView.lineWrapping,
     EditorState.allowMultipleSelections.of(true),
-    markdown({ base: markdownLanguage, codeLanguages }),
+    markdownSupport,
     syntaxHighlighting(classHighlighter),
     search({ top: true }),
     highlightSelectionMatches(),

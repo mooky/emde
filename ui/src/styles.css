@@ -174,6 +174,7 @@ body.nosidebar #sidebar { display: none; }
 .cm-live .cm-fence-closed { line-height: 0; height: 0; padding: 0; overflow: hidden; font-size: 0; }
 .cm-live .cm-cinfo { color: var(--muted); font-size: 12px; font-family: var(--ui); }
 .cm-live .cm-cb-first:not(.cm-cb-last) { }
+.cm-live .cm-fm { border-left: 3px solid var(--border); }
 .cm-live .cm-tbl-raw { font-family: var(--mono); font-size: 13.5px; background: var(--code-bg); padding: 0 10px; }
 .cm-live .cm-html, .cm-source .cm-html { color: var(--muted); }
 .cm-live .cm-img { max-width: 100%; display: inline-block; vertical-align: bottom; border-radius: 4px; }

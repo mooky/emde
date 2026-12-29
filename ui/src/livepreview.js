@@ -468,6 +468,16 @@ function buildInline(view) {
         } else if (name === 'HorizontalRule') {
           out.push(ld('cm-hr').range(doc.lineAt(node.from).from));
           if (!lineTouches(node.from, node.to)) out.push(Decoration.replace({ widget: new HrWidget() }).range(node.from, node.to));
+        } else if (name === 'FrontMatter') {
+          const first = doc.lineAt(node.from).number;
+          const last = doc.lineAt(node.to).number;
+          for (let n = first; n <= last; n++) {
+            let cls = 'cm-cb cm-fm';
+            if (n === first) cls += ' cm-cb-first';
+            if (n === last) cls += ' cm-cb-last';
+            out.push(ld(cls).range(doc.line(n).from));
+          }
+          return false; // YAML: no markdown decorations inside
         } else if (name === 'Table') {
           if (renderedBlock(state, node, touches)) return false;
           lineDecos(node.from, node.to, 'cm-tbl-raw');
