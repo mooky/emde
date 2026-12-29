@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { EditorState, Text } from '@codemirror/state';
 import {
   IMG_RE, MD_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
-  restoreTabs, sessionData, tabScrollStep,
+  restoreTabs, sessionData, tabIsDirty, tabScrollStep,
   closeFromStrip, tabCloser, tabMouseDown,
 } from '../src/logic.js';
 
@@ -91,7 +91,7 @@ async function relaunch(tabs, active, disk, recovery) {
   return restoreTabs(
     session,
     async (path) => (path in disk ? { ok: true, ...disk[path] } : { ok: false, error: 'not found' }),
-    async (id) => recovery[id] ?? null,
+    async (id) => ({ ok: true, text: recovery[id] ?? null }),
   );
 }
 
@@ -132,6 +132,49 @@ test('a file changed on disk under unsaved text stays in conflict across relaunc
   assert.deepEqual([first.conflict, first.mtime], [true, 5]);
   const again = [openTab('a', first.path, first.text, { saved: first.savedText, mtime: first.mtime })];
   assert.equal((await relaunch(again, again[0], disk, { a: 'mine' })).tabs[0].conflict, true);
+});
+
+// One app run: restore the saved session, then save it again with the recovery ids to keep, as the page does.
+// `locked` ids have a recovery file that cannot be read.
+async function run(session, recovery, locked = [], edit = () => {}) {
+  const { tabs, active, unread } = await restoreTabs(
+    session,
+    async () => ({ ok: true, text: 'on disk', mtime: 9 }),
+    async (id) => (locked.includes(id) ? { ok: false, error: 'locked' } : { ok: true, text: recovery[id] ?? null }),
+  );
+  const open = tabs.map((t, i) => openTab(t.id ?? `new${i}`, t.path, t.text, { saved: t.path ? t.savedText : '', mtime: t.mtime }));
+  edit(open);
+  const next = JSON.parse(JSON.stringify(sessionData(open, open[active], {}, unread)));
+  const keep = [...open.filter((t) => tabIsDirty(t.path, t.state.doc, t.savedDoc)), ...unread].map((t) => t.id);
+  for (const id of Object.keys(recovery)) if (!keep.includes(id)) delete recovery[id];
+  for (const t of open) if (keep.includes(t.id)) recovery[t.id] = t.state.doc.toString();
+  return { tabs, active, session: next };
+}
+const shown = (r) => r.tabs.map((t) => [t.path, t.text]);
+const entry = (id, path) => ({ id, path, eol: '\n', mtime: path ? 5 : 0, dirty: true, sel: 0 });
+
+test('unsaved text whose recovery file could not be read comes back on a later launch', async () => {
+  const recovery = { u: 'untitled unsaved', f: 'file unsaved' };
+  const start = { v: 1, active: 1, tabs: [entry('u', null), entry('f', 'C:\\f.md')] };
+  const first = await run(start, recovery, ['u', 'f']);
+  assert.deepEqual(shown(first), [['C:\\f.md', 'on disk']]);
+  assert.equal(first.tabs[0].id, null, 'edits must not go to the unread recovery file');
+  const second = await run(first.session, recovery, ['u', 'f']);
+  assert.deepEqual(shown(second), [['C:\\f.md', 'on disk']]);
+  const third = await run(second.session, recovery);
+  assert.deepEqual(shown(third), [[null, 'untitled unsaved'], ['C:\\f.md', 'file unsaved']]);
+  assert.deepEqual([third.active, third.tabs[1].conflict], [1, true]);
+  assert.deepEqual(Object.keys(recovery).sort(), ['f', 'u']);
+});
+
+test('text typed after a failed read and the recovered text are both kept', async () => {
+  const recovery = { f: 'file unsaved' };
+  const start = { v: 1, active: 0, tabs: [entry('f', 'C:\\f.md')] };
+  const type = (open) => (open[0].state = EditorState.create({ doc: 'new typing' }));
+  const first = await run(start, recovery, ['f'], type);
+  const second = await run(first.session, recovery);
+  assert.deepEqual(shown(second), [['C:\\f.md', 'new typing'], [null, 'file unsaved']]);
+  assert.deepEqual(Object.values(recovery).sort(), ['file unsaved', 'new typing']);
 });
 
 test('a mouse press on a tab never moves focus to the strip', () => {

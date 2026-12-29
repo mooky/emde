@@ -21,6 +21,7 @@ const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(
 /* ---------- global state ---------- */
 const S = {
   tabs: [],
+  unread: [], // saved entries whose recovery file could not be read; see restoreTabs
   active: null,
   source: false,
   autosave: true,
@@ -858,12 +859,12 @@ function sessionJson() {
       source: S.source,
       autosave: S.autosave,
       expanded: [...S.expanded],
-    }),
+    }, S.unread),
   );
 }
 function saveSession() {
   send('session_save', { json: sessionJson() });
-  send('recovery_gc', { keep: S.tabs.filter(isDirty).map((t) => t.id) });
+  send('recovery_gc', { keep: [...S.tabs.filter(isDirty), ...S.unread].map((t) => t.id) });
 }
 
 // Write everything now, before the window closes or Windows signs out. The native side handles these
@@ -889,11 +890,12 @@ async function restoreSession() {
   S.sort = s.sort === 'modified' ? 'modified' : 'name';
   S.theme = THEMES.includes(s.theme) ? s.theme : 'system';
   if (Number.isFinite(s.sideWidth)) S.sideWidth = s.sideWidth;
-  const { tabs, active } = await restoreTabs(
+  const { tabs, active, unread } = await restoreTabs(
     s,
     (path) => call('read_file', { path }),
     (rid) => call('recovery_read', { rid }),
   );
+  S.unread = unread;
   for (const x of tabs) {
     const t = makeTab(x);
     if (x.path) t.savedDoc = makeState(x.savedText).doc;
