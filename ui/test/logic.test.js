@@ -4,7 +4,7 @@ import { EditorState, Text } from '@codemirror/state';
 import {
   IMG_RE, MD_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
   restoreTabs, sessionData, tabIsDirty, tabScrollStep,
-  closeFromStrip, tabCloser, tabMouseDown,
+  closeFromStrip, tabCloser, tabMouseDown, inTurn, tabSettler, openDoc,
 } from '../src/logic.js';
 
 test('path helpers', () => {
@@ -253,4 +253,134 @@ test('a byte order mark is restored from disk, or from the session when the file
   for (const t of tabs) t.bom = true;
   const { tabs: out } = await relaunch(tabs, tabs[0], { 'C:\\a.md': { text: 'a', bom: true, mtime: 5 } }, { b: 'kept' });
   assert.deepEqual(out.map((t) => [t.path, t.bom]), [['C:\\a.md', true], [null, true]]);
+});
+
+// A tab whose writes finish only when told to, closed through the real saver, settler and closer.
+function closing({ path = 'C:\\a.md', autosave = true, answers = [] } = {}) {
+  // `stale` is what a closed tab's stored state still holds.
+  const tab = { path, text: 'one', stale: 'old', disk: '' };
+  const tabs = [tab];
+  const writes = [];
+  const asked = [];
+  const save = inTurn(async (t) => {
+    await new Promise((r) => setImmediate(r)); // the stat before the text is read
+    const text = openDoc(tabs, t, (t) => (tabs.includes(t) ? t.text : t.stale));
+    if (text === null) return true;
+    const ok = await new Promise((done) => writes.push({ text, done }));
+    if (ok) {
+      t.disk = text;
+      t.path ??= 'C:\\new.md';
+    }
+    return ok;
+  });
+  const settle = tabSettler({
+    save,
+    isDirty: (t) => t.text !== t.disk,
+    autosaves: (t) => !!t.path && autosave,
+    ask: async () => {
+      asked.push(tab.text);
+      return answers.shift() ?? -1;
+    },
+  });
+  const close = tabCloser(tabs, settle, () => {});
+  const tick = () => new Promise((r) => setImmediate(() => setImmediate(r))); // outlasts the stat
+  const finish = async (ok = true) => {
+    await tick();
+    writes.shift().done(ok);
+    await tick();
+  };
+  return { tab, tabs, writes, asked, save, close: () => close(tab), finish, tick };
+}
+
+test('text typed during a slow close-and-save is saved before the tab closes', async () => {
+  const c = closing();
+  const done = c.close();
+  await c.tick();
+  c.tab.text = 'one two';
+  await c.finish();
+  assert.equal(c.tabs.length, 1);
+  await c.finish();
+  await done;
+  assert.equal(c.tab.disk, 'one two');
+  assert.deepEqual([c.tabs, c.asked], [[], []]);
+});
+
+test('after choosing Save, text typed during the write is saved too', async () => {
+  for (const path of ['C:\\a.md', null]) {
+    const c = closing({ path, autosave: false, answers: [0] });
+    const done = c.close();
+    await c.tick();
+    c.tab.text = 'one two';
+    await c.finish();
+    assert.equal(c.tabs.length, 1);
+    await c.finish();
+    await done;
+    assert.equal(c.tab.disk, 'one two');
+    assert.deepEqual([c.tabs, c.asked.length], [[], 1]);
+  }
+});
+
+test('a save that fails during close keeps the tab open and dirty', async () => {
+  // The first write fails, or succeeds and the write of the newer text fails.
+  for (const first of [false, true]) {
+    const c = closing();
+    const done = c.close();
+    await c.tick();
+    c.tab.text = 'one two';
+    await c.finish(first);
+    if (first) await c.finish(false);
+    await done;
+    assert.deepEqual(c.tabs, [c.tab]);
+    assert.notEqual(c.tab.disk, c.tab.text);
+    assert.deepEqual(c.asked, ['one two']);
+  }
+  const c = closing({ autosave: false, answers: [0] });
+  const done = c.close();
+  await c.finish(false);
+  await done;
+  assert.deepEqual(c.tabs, [c.tab]);
+});
+
+test('closing waits for a save already writing, and writes never overlap', async () => {
+  const c = closing();
+  c.save(c.tab);
+  await c.tick();
+  c.tab.text = 'one two';
+  c.save(c.tab);
+  const done = c.close();
+  await c.tick();
+  assert.deepEqual(c.writes.map((w) => w.text), ['one']);
+  await c.finish();
+  assert.deepEqual(c.writes.map((w) => w.text), ['one two']);
+  await c.finish();
+  await done;
+  assert.deepEqual([c.tabs, c.writes, c.tab.disk], [[], [], 'one two']);
+});
+
+test('a save requested while close is writing does not write the closed tab', async () => {
+  // Ctrl+W, Ctrl+S; then Ctrl+S, Ctrl+W, Ctrl+S.
+  for (const before of [false, true]) {
+    const c = closing();
+    if (before) c.save(c.tab);
+    const done = c.close();
+    await c.tick(); // a separate keypress
+    c.save(c.tab);
+    await c.finish();
+    await done;
+    await c.tick();
+    assert.deepEqual([c.tabs, c.writes, c.tab.disk], [[], [], 'one']);
+  }
+});
+
+test("a save still queued when Don't save closes the tab writes nothing", async () => {
+  const c = closing({ autosave: false, answers: [1] });
+  c.save(c.tab);
+  const done = c.close();
+  c.save(c.tab);
+  await c.tick();
+  c.tab.text = 'one two';
+  await c.finish();
+  await done;
+  await c.tick();
+  assert.deepEqual([c.tabs, c.writes, c.tab.disk, c.asked], [[], [], 'one', ['one two']]);
 });
