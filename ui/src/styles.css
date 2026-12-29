@@ -181,6 +181,8 @@ body.nosidebar #sidebar { display: none; }
 .cm-live .cm-cb-first:not(.cm-cb-last) { }
 .cm-live .cm-fm { --bar: var(--border); --bar-w: 3px; border-left-width: 17px; }
 .cm-live .cm-tbl-raw { font-family: var(--mono); font-size: 13.5px; background-color: var(--code-bg); border-width: 0 10px; }
+/* The block already has --code-bg; a second translucent layer would darken inline code. */
+.cm-live .cm-tbl-raw .cm-icode { background: none; }
 /* A list line's inset is its inline hanging indent. */
 .cm-live .cm-li { border-left-width: 0; }
 .cm-live .cm-quote.cm-cb { border-left-width: 16px; }
