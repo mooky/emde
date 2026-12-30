@@ -1,21 +1,41 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { EditorState } from '@codemirror/state';
+import { syntaxTree } from '@codemirror/language';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 
 // host.js registers its callbacks on `window` when imported.
 globalThis.window = {};
-const { headings } = await import('../src/editor.js');
+const { headings, markdownSupport } = await import('../src/editor.js');
 const { bandOpacity, flat, textOn, widenLabels } = await import('../src/flat.js');
 const { env, imageUrl } = await import('../src/livepreview.js');
 
 test('outline lists headings, not the ones inside code', () => {
   const doc = '# One #\n\n```\n# not\n```\n\nTwo\n---\n\n### `Three`';
   const state = EditorState.create({ doc, extensions: markdown({ base: markdownLanguage }) });
+  // No time limit: what is listed must not depend on how busy the machine is.
   assert.deepEqual(
-    headings(state).map((h) => [h.level, h.text]),
+    headings(state, Infinity).map((h) => [h.level, h.text]),
     [[1, 'One'], [2, 'Two'], [3, '`Three`']],
   );
+});
+
+test('outline lists every heading of a long document, past what was parsed at first', () => {
+  const doc = Array.from({ length: 2000 }, (_, i) => `## Section ${i}\n\nSome *text*.\n`).join('\n');
+  // A clock that jumps on every reading uses up the first parse's time budget at once.
+  const now = Date.now;
+  let time = 0;
+  Date.now = () => (time += 1000);
+  let state;
+  try {
+    state = EditorState.create({ doc, extensions: markdownSupport });
+  } finally {
+    Date.now = now;
+  }
+  assert.ok(syntaxTree(state).length < doc.length);
+  const found = headings(state, Infinity);
+  assert.equal(found.length, 2000);
+  assert.equal(found.at(-1).text, 'Section 1999');
 });
 
 test('image URLs are served locally and remote images are blocked', () => {
