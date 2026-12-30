@@ -30,6 +30,7 @@ const S = {
   sidebar: false,
   sideMode: 'files',
   theme: 'system',
+  diagrams: 'flat',
   sideWidth: 260,
   sort: 'name',
   articles: [],
@@ -38,6 +39,7 @@ const S = {
 };
 const SIDE_MODES = ['files', 'articles', 'outline'];
 const THEMES = ['system', 'light', 'dark'];
+const DIAGRAM_THEMES = ['flat', 'hand'];
 const SIDE_MIN = 200;
 const SIDE_MAX = 480;
 let view;
@@ -574,7 +576,7 @@ function initResize() {
 // Native code sets the WebView2 color scheme and title bar; CSS and Mermaid follow prefers-color-scheme.
 function setTheme(theme) {
   S.theme = theme;
-  for (const b of $('theme').children) {
+  for (const b of $('theme').querySelectorAll('[data-theme]')) {
     const on = b.dataset.theme === theme;
     b.setAttribute('aria-checked', String(on));
     if (on) $('theme-btn').setAttribute('aria-label', `Theme: ${b.textContent}`);
@@ -587,17 +589,28 @@ function chooseTheme(theme) {
   scheduleSession();
 }
 
+function setDiagramTheme(diagrams) {
+  S.diagrams = diagrams;
+  env.hand = diagrams === 'hand';
+  for (const b of $('theme').querySelectorAll('[data-diagrams]')) b.setAttribute('aria-checked', String(b.dataset.diagrams === diagrams));
+  view.dispatch({ effects: refreshFx.of(null) });
+}
+
 // The popover gives Esc, outside-click dismissal and focus return; this adds the menu behaviour.
 function initThemeMenu() {
   const menu = $('theme');
-  const items = [...menu.children];
+  const items = [...menu.querySelectorAll('button')];
   $('theme-btn').onmousedown = (e) => e.preventDefault(); // keep the editor focused
   menu.addEventListener('toggle', (e) => {
     if (e.newState === 'open') items.find((b) => b.dataset.theme === S.theme).focus();
   });
   for (const b of items) {
     b.onclick = () => {
-      chooseTheme(b.dataset.theme);
+      if (b.dataset.theme) chooseTheme(b.dataset.theme);
+      else {
+        setDiagramTheme(b.dataset.diagrams);
+        scheduleSession();
+      }
       menu.hidePopover();
     };
   }
@@ -869,6 +882,7 @@ function sessionJson() {
       sidebar: S.sidebar,
       sideMode: S.sideMode,
       theme: S.theme,
+      diagrams: S.diagrams,
       sideWidth: S.sideWidth,
       sort: S.sort,
       source: S.source,
@@ -904,6 +918,8 @@ async function restoreSession() {
   S.sideMode = SIDE_MODES.includes(s.sideMode) ? s.sideMode : 'files';
   S.sort = s.sort === 'modified' ? 'modified' : 'name';
   S.theme = THEMES.includes(s.theme) ? s.theme : 'system';
+  S.diagrams = DIAGRAM_THEMES.includes(s.diagrams) ? s.diagrams : 'flat';
+  env.hand = S.diagrams === 'hand'; // before the tabs below build their diagrams
   if (Number.isFinite(s.sideWidth)) S.sideWidth = s.sideWidth;
   const { tabs, active, unread, refused } = await restoreTabs(
     s,
@@ -962,6 +978,7 @@ async function init() {
   const startup = await call('startup');
   await restoreSession();
   setTheme(S.theme); // before 'ready', so the window is first shown in the chosen theme
+  setDiagramTheme(S.diagrams);
   setSideWidth(S.sideWidth);
   setSidebar(S.sidebar);
   if (S.folder) send('watch_folder', { path: S.folder });

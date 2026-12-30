@@ -11,14 +11,6 @@ const SHAPES = 'rect,circle,ellipse,line,polygon,polyline,path';
 const CONNECTOR = /edge|link|relation|transition|messageLine|actor-line|loopLine/i;
 const EDGE_LABEL = '.edgeLabel, .edgeLabels, .relationshipLabelBox';
 
-// A diagram that asks for another look (frontmatter or %%{init}%%) keeps merman's rendering.
-export function wantsSketch(src) {
-  const front = /^\s*---\r?\n([\s\S]*?)\r?\n---/.exec(src)?.[1] ?? '';
-  const init = (src.match(/%%\{\s*init(?:ialize)?\s*:[\s\S]*?\}%%/g) ?? []).join(' ');
-  const look = /(?:^|[\s{,])["']?look["']?\s*:\s*["']?(\w+)/m.exec(front + '\n' + init)?.[1];
-  return !look || look === 'handDrawn' || look === 'sketch';
-}
-
 // merman names every diagram "merman", so styles and arrowheads would leak between diagrams.
 let serial = 0;
 export function uniquifyIds(svg) {
@@ -192,6 +184,7 @@ function paintMarkers(svg) {
 // Text is painted inline: merman's stylesheet is id-scoped and !important in places, which only an
 // inline !important outranks.
 function paintText(svg) {
+  const banded = svg.querySelector('g.rect'); // a sequence `rect` or `box`, already redrawn
   for (const t of svg.querySelectorAll('text')) {
     let color = important(t, 'fill');
     for (let e = t; !color && e !== svg; e = e.parentNode) color = important(e, 'color');
@@ -199,9 +192,14 @@ function paintText(svg) {
     let halo = '';
     if (cls.includes('sequenceNumber')) color = PAPER; // sits on a solid ink disc
     else if (/taskText/.test(cls)) halo = PAPER; // sits on shading
-    // A chosen text color was picked against the node's fill, not the page: halo it in that fill
-    // so black-on-pastel stays readable in dark mode.
-    else if (color) halo = t.closest('.node')?.querySelector('[data-sk-fill]')?.getAttribute('data-sk-fill') ?? '';
+    else {
+      // A chosen text color was picked against the node's fill, not the page: halo it in that fill
+      // so black-on-pastel stays readable in dark mode. Unchosen ink on a user's hatched fill gets
+      // a paper halo, or a dark fill swallows it.
+      const fill = t.closest('.node, .cluster')?.querySelector('[data-sk-fill]')?.getAttribute('data-sk-fill');
+      if (color) halo = fill ?? '';
+      else if (fill || banded) halo = PAPER;
+    }
     for (const e of [t, ...t.querySelectorAll('tspan')]) {
       force(e, { fill: color || INK, stroke: halo || 'none' });
       if (halo) force(e, { 'stroke-width': '4px', 'stroke-linejoin': 'round', 'paint-order': 'stroke' });

@@ -6,8 +6,8 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 // host.js registers its callbacks on `window` when imported.
 globalThis.window = {};
 const { headings } = await import('../src/editor.js');
+const { bandOpacity, flat, textOn, widenLabels } = await import('../src/flat.js');
 const { env, imageUrl } = await import('../src/livepreview.js');
-const { wantsSketch } = await import('../src/sketch.js');
 
 test('outline lists headings, not the ones inside code', () => {
   const doc = '# One #\n\n```\n# not\n```\n\nTwo\n---\n\n### `Three`';
@@ -57,10 +57,61 @@ test('images are only requested for drive letter paths', () => {
   env.docDir = '';
 });
 
-test('diagrams are sketched unless they ask for another look', () => {
-  assert.equal(wantsSketch('flowchart TD'), true);
-  assert.equal(wantsSketch('---\nconfig:\n  look: classic\n---\nflowchart TD'), false);
-  assert.equal(wantsSketch('%%{init: {"look": "neo"}}%%\nflowchart TD'), false);
-  assert.equal(wantsSketch('%%{init: {"look": "handDrawn"}}%%\nflowchart TD'), true);
-  assert.equal(wantsSketch('flowchart TD\n  A["look: classic"]'), true);
+
+test('text on a chosen fill takes whichever ink reads on it', () => {
+  assert.equal(textOn('#ffd8a8', false), '');
+  assert.equal(textOn('#ffd8a8', true), '#111111');
+  assert.equal(textOn('#222', false), '#f5f5f5');
+  assert.equal(textOn('#222', true), '');
+  assert.equal(textOn('rgba(255, 255, 255, 0.05)', true), '');
+});
+
+test('background bands are thinned until the ink reads on them', () => {
+  assert.equal(bandOpacity('rgb(255, 240, 200)', false), 1);
+  assert.ok(bandOpacity('rgb(255, 240, 200)', true) < 0.6);
+  assert.ok(bandOpacity('rgb(20, 20, 60)', false) < 0.8);
+});
+
+test('labels merman sizes too narrow get a bounded amount of extra width', () => {
+  const box = (width, centered) => {
+    const attrs = { width };
+    return { attrs, getAttribute: (k) => attrs[k], setAttribute: (k, v) => (attrs[k] = v), closest: () => centered };
+  };
+  const boxes = [box('40', true), box('1000', false)];
+  widenLabels({ getAttribute: () => 'kanban', querySelectorAll: () => boxes });
+  assert.deepEqual(boxes[0].attrs, { width: '54', x: '-7' });
+  assert.deepEqual(boxes[1].attrs, { width: '1032' });
+});
+
+test('a chosen text color is painted as the fill of flat diagram text', () => {
+  const painted = [];
+  const element = (name, color) => ({
+    style: { color, fill: '', setProperty: (k, v) => painted.push([name, k, v]) },
+    closest: () => null,
+    querySelectorAll: () => [],
+  });
+  const tspan = element('tspan', '');
+  const text = Object.assign(element('text', ''), { parentNode: element('label', '#ffffff'), querySelectorAll: () => [tspan] });
+  const svg = { getAttribute: () => 'flowchart-v2', querySelectorAll: (s) => (s === '.node text, .cluster text' ? [text] : []) };
+  flat(svg, false);
+  assert.deepEqual(painted, [['text', 'fill', '#ffffff'], ['tspan', 'fill', '#ffffff']]);
+});
+
+test('a chosen treemap fill is drawn solid, so the text color picked for it reads', () => {
+  const painted = [];
+  const element = (name, style) => ({
+    style: { fill: '', stroke: '', strokeWidth: '', ...style, setProperty: (k, v) => painted.push([name, k, v]) },
+  });
+  const label = element('label', {});
+  const chosen = Object.assign(element('chosen', { fill: '#000080', strokeWidth: '4px' }), { parentNode: { querySelectorAll: () => [label] } });
+  chosen.classList = { contains: (c) => c === "treemapLeaf" };
+  const plain = element('plain', {});
+  const svg = { getAttribute: () => 'treemap', querySelectorAll: (s) => (s === 'rect.treemapSection, rect.treemapLeaf' ? [chosen, plain] : []) };
+  flat(svg, false);
+  const of = (name) => Object.fromEntries(painted.filter((p) => p[0] === name).map((p) => p.slice(1)));
+  assert.equal(of('chosen')['fill-opacity'], '1');
+  assert.equal(of('chosen')['stroke-width'], undefined);
+  assert.equal(of('label').fill, '#f5f5f5');
+  assert.equal(of('plain')['fill-opacity'], undefined);
+  assert.equal(of('plain')['stroke-width'], '1');
 });

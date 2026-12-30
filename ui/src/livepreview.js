@@ -5,12 +5,13 @@ import { Facet, StateEffect, StateField } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, WidgetType } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
 import { call } from './host.js';
-import { sketch, uniquifyIds, wantsSketch } from './sketch.js';
+import { flat, widenLabels } from './flat.js';
+import { sketch, uniquifyIds } from './sketch.js';
 
 export const sourceMode = Facet.define({ combine: (v) => (v.length ? v[v.length - 1] : false) });
 export const refreshFx = StateEffect.define();
 // Mutable environment read by widgets at creation time.
-export const env = { docDir: '', dark: false };
+export const env = { docDir: '', dark: false, hand: false };
 
 // Markup under the selection is revealed only once the user has clicked or typed,
 // so a freshly opened file doesn't show line 1's markers just because the caret starts there.
@@ -181,17 +182,18 @@ class TableWidget extends WidgetType {
 
 const mermaidCache = new Map();
 class MermaidWidget extends WidgetType {
-  constructor(src, dark) {
+  constructor(src, dark, hand) {
     super();
     this.src = src;
     this.dark = dark;
+    this.hand = hand;
   }
   eq(o) {
-    return o.src === this.src && o.dark === this.dark;
+    return o.src === this.src && o.dark === this.dark && o.hand === this.hand;
   }
   toDOM(view) {
     const wrap = el('div', 'cm-mmd');
-    const key = (this.dark ? 'd' : 'l') + '\0' + this.src;
+    const key = (this.dark ? 'd' : 'l') + (this.hand ? 'h' : 'f') + '\0' + this.src;
     const show = (r) => {
       wrap.textContent = '';
       if (r.ok) {
@@ -200,11 +202,13 @@ class MermaidWidget extends WidgetType {
         const svg = wrap.querySelector('svg');
         if (svg) {
           uniquifyIds(svg);
+          widenLabels(svg);
           // A diagram that names a theme keeps its colors, on that theme's background.
           if (r.card) {
             wrap.classList.add('themed');
             wrap.style.backgroundColor = r.card;
-          } else if (wantsSketch(this.src)) sketch(svg, this.src);
+          } else if (r.sketch) sketch(svg, this.src);
+          else flat(svg, this.dark);
         }
       } else {
         wrap.classList.add('err');
@@ -216,7 +220,7 @@ class MermaidWidget extends WidgetType {
     if (cached) show(cached);
     else {
       wrap.append(el('div', 'cm-mmd-wait', 'Rendering diagram…'));
-      call('mermaid', { src: this.src, dark: this.dark }).then((r) => {
+      call('mermaid', { src: this.src, dark: this.dark, hand: this.hand }).then((r) => {
         if (mermaidCache.size > 200) mermaidCache.clear();
         mermaidCache.set(key, r);
         show(r);
@@ -555,7 +559,7 @@ function buildBlocks(state) {
         const l2 = doc.lineAt(n.to).number;
         const src = l2 - l1 > 1 ? doc.sliceString(doc.line(l1 + 1).from, doc.line(l2 - 1).to) : '';
         out.push(
-          Decoration.replace({ widget: new MermaidWidget(src, env.dark), block: true }).range(n.from, n.to),
+          Decoration.replace({ widget: new MermaidWidget(src, env.dark, env.hand), block: true }).range(n.from, n.to),
         );
       }
     }

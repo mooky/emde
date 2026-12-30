@@ -4,12 +4,12 @@ A small, fast Markdown editor for Windows with live preview. It is a single `emd
 
 ![emde in the light theme: the Files sidebar, two tabs, and a rendered note with a task list and a table](docs/screenshots/editor-light.png)
 
-![emde in the dark theme: the Outline sidebar and hand-sketched Mermaid diagrams](docs/screenshots/diagrams-dark.png)
+![emde in the dark theme: the Outline sidebar and flat black and white Mermaid diagrams](docs/screenshots/diagrams-dark.png)
 
 ## Features
 
 - **Live preview.** Markdown markup is hidden except where you are editing. Headings, emphasis, links, task lists, tables, images and fenced code are rendered in place. `Ctrl+/` switches to source mode.
-- **Mermaid diagrams**, rendered natively and drawn in a hand-sketched style, or in [theme colours](#diagram-themes).
+- **Mermaid diagrams**, rendered natively in flat black and white, hand drawn, or in [theme colours](#diagram-themes).
 - **Tabs and one window.** Opening another file while emde is running adds a tab to the existing window.
 - **Sidebar** with a file tree, an article list with previews (sort by name or modified date) and a document outline.
 - **Autosave** for files that have a path (can be turned off), with unsaved text recovered and the session restored at the next start.
@@ -20,7 +20,9 @@ A small, fast Markdown editor for Windows with live preview. It is a single `emd
 
 ### Diagram themes
 
-A diagram follows the app's light or dark theme and is drawn by hand. Name a `theme` or set `themeVariables` and it is drawn in those colours instead, without the sketch style, on the theme's own background. It then looks the same in light and dark mode.
+A diagram follows the app's light or dark theme and is drawn flat, in black and white. The theme menu in the status bar can switch all diagrams to **Hand drawn**, and the choice is remembered. A single diagram can ask for that style with `look: handDrawn`, or for the flat one with `look: classic`.
+
+Name a `theme` or set `themeVariables` and it is drawn in those colours instead, on the theme's own background, whichever diagram option is chosen. It then looks the same in light and dark mode.
 
 Name a theme in the diagram's frontmatter:
 
