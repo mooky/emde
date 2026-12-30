@@ -8,6 +8,7 @@ const PRIORITY = { red: 8, orange: 6, blue: 3, lightblue: 1.5 };
 // [r, g, b, a] of a CSS color, or null if it cannot be read.
 export function rgba(color) {
   let c = color.trim();
+  if (!c) return null;
   if (!/^(#|rgba?\()/i.test(c)) {
     // Names and hsl(): the canvas rewrites any color it understands as #rrggbb or rgba().
     const ctx = document.createElement('canvas').getContext?.('2d');
@@ -152,9 +153,11 @@ const TYPES = {
   },
   treemap(each, { ink }, dark) {
     each('rect.treemapSection, rect.treemapLeaf', (e) => {
-      // A classDef stroke stays.
+      // A classDef stroke and its width stay.
       if (colorless(e.style.stroke)) force(e, { stroke: ink });
-      force(e, { 'stroke-width': '1', 'stroke-opacity': '1' });
+      force(e, { ...(!e.style.strokeWidth && { 'stroke-width': '1' }), 'stroke-opacity': '1' });
+      // merman draws sections see-through, which would turn a chosen dark fill pale under its label.
+      if (e.style.fill && !colorless(e.style.fill)) force(e, { 'fill-opacity': '1' });
       const color = e.style.fill && !colorless(e.style.fill) && textOn(e.style.fill, dark);
       if (color) for (const t of e.parentNode.querySelectorAll(':scope > text')) force(t, { fill: color });
     });

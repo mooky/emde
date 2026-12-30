@@ -96,3 +96,21 @@ test('a chosen text color is painted as the fill of flat diagram text', () => {
   flat(svg, false);
   assert.deepEqual(painted, [['text', 'fill', '#ffffff'], ['tspan', 'fill', '#ffffff']]);
 });
+
+test('a chosen treemap fill is drawn solid, so the text color picked for it reads', () => {
+  const painted = [];
+  const element = (name, style) => ({
+    style: { fill: '', stroke: '', strokeWidth: '', ...style, setProperty: (k, v) => painted.push([name, k, v]) },
+  });
+  const label = element('label', {});
+  const chosen = Object.assign(element('chosen', { fill: '#000080', strokeWidth: '4px' }), { parentNode: { querySelectorAll: () => [label] } });
+  const plain = element('plain', {});
+  const svg = { getAttribute: () => 'treemap', querySelectorAll: (s) => (s === 'rect.treemapSection, rect.treemapLeaf' ? [chosen, plain] : []) };
+  flat(svg, false);
+  const of = (name) => Object.fromEntries(painted.filter((p) => p[0] === name).map((p) => p.slice(1)));
+  assert.equal(of('chosen')['fill-opacity'], '1');
+  assert.equal(of('chosen')['stroke-width'], undefined);
+  assert.equal(of('label').fill, '#f5f5f5');
+  assert.equal(of('plain')['fill-opacity'], undefined);
+  assert.equal(of('plain')['stroke-width'], '1');
+});
