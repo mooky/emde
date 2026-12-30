@@ -6,8 +6,8 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 // host.js registers its callbacks on `window` when imported.
 globalThis.window = {};
 const { headings } = await import('../src/editor.js');
+const { bandOpacity, textOn } = await import('../src/flat.js');
 const { env, imageUrl } = await import('../src/livepreview.js');
-const { wantsSketch } = await import('../src/sketch.js');
 
 test('outline lists headings, not the ones inside code', () => {
   const doc = '# One #\n\n```\n# not\n```\n\nTwo\n---\n\n### `Three`';
@@ -57,10 +57,17 @@ test('images are only requested for drive letter paths', () => {
   env.docDir = '';
 });
 
-test('diagrams are sketched unless they ask for another look', () => {
-  assert.equal(wantsSketch('flowchart TD'), true);
-  assert.equal(wantsSketch('---\nconfig:\n  look: classic\n---\nflowchart TD'), false);
-  assert.equal(wantsSketch('%%{init: {"look": "neo"}}%%\nflowchart TD'), false);
-  assert.equal(wantsSketch('%%{init: {"look": "handDrawn"}}%%\nflowchart TD'), true);
-  assert.equal(wantsSketch('flowchart TD\n  A["look: classic"]'), true);
+
+test('text on a chosen fill takes whichever ink reads on it', () => {
+  assert.equal(textOn('#ffd8a8', false), '');
+  assert.equal(textOn('#ffd8a8', true), '#111111');
+  assert.equal(textOn('#222', false), '#f5f5f5');
+  assert.equal(textOn('#222', true), '');
+  assert.equal(textOn('rgba(255, 255, 255, 0.05)', true), '');
+});
+
+test('background bands are thinned until the ink reads on them', () => {
+  assert.equal(bandOpacity('rgb(255, 240, 200)', false), 1);
+  assert.ok(bandOpacity('rgb(255, 240, 200)', true) < 0.6);
+  assert.ok(bandOpacity('rgb(20, 20, 60)', false) < 0.8);
 });

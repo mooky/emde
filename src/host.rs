@@ -316,45 +316,144 @@ fn is_external_url(u: &str) -> bool {
 }
 
 /// A rendered diagram. `card` is the theme's background color, set only when the diagram names
-/// its own `theme` or `themeVariables`; the UI then keeps those colors instead of sketching.
+/// its own `theme` or `themeVariables`; the UI then keeps those colors. `sketch` asks the UI to
+/// redraw it by hand.
 struct Diagram {
     svg: String,
     card: Option<String>,
+    sketch: bool,
 }
 
-fn mermaid_engine(dark: bool) -> merman::MermaidEngine {
-    let cfg = merman::SourcePresentationConfig::from_value(json!({
+/// The settings every diagram is rendered with.
+fn mermaid_config(dark: bool) -> Value {
+    json!({
         "theme": if dark { "dark" } else { "default" },
         "htmlLabels": false,
         "flowchart": { "htmlLabels": false },
         "fontFamily": "Segoe UI, sans-serif",
         // HTML labels would let a document put remote images in the SVG.
         "secure": ["htmlLabels"],
-    }));
-    merman::MermaidEngine::new().with_site_config(cfg)
+    })
 }
 
-/// The background of the theme the diagram asks for, or None if it asks for none.
-fn theme_card(src: &str) -> Option<String> {
-    let meta = mermaid_engine(false).parse_metadata_sync(src).ok()?;
-    let authored = meta.config.as_value();
-    // merman copies a lone `fontFamily` into `themeVariables`; that is not a choice of colors.
-    let themed = authored.get("theme").is_some()
-        || authored["themeVariables"]
-            .as_object()
-            .is_some_and(|v| v.keys().any(|k| k != "fontFamily" || authored.get("fontFamily").is_none()));
-    let background = meta.effective_config.as_config().get_str("themeVariables.background");
-    themed.then(|| background.unwrap_or("white").to_string())
+/// Black ink on white paper, or the reverse, for every color a diagram can use. The greys keep
+/// neighbors apart where the fill carries meaning (pie slices, gantt task states).
+fn flat_palette(dark: bool) -> Value {
+    let (ink, paper) = if dark { ("#e8e8e8", "#171717") } else { ("#111111", "#ffffff") };
+    let greys = if dark {
+        ["#3a3a3a", "#6a6a6a", "#262626", "#565656", "#484848", "#303030"]
+    } else {
+        ["#f0f0f0", "#a8a8a8", "#dedede", "#bcbcbc", "#cccccc", "#e8e8e8"]
+    };
+    let mut v = serde_json::Map::new();
+    let mut set = |keys: &[&str], color: &str| {
+        for k in keys {
+            v.insert((*k).to_string(), json!(color));
+        }
+    };
+    set(&[
+        "background", "primaryColor", "mainBkg", "secondaryColor", "tertiaryColor", "clusterBkg", "actorBkg",
+        "labelBoxBkgColor", "noteBkgColor", "edgeLabelBackground", "attributeBackgroundColorOdd",
+        "attributeBackgroundColorEven", "sectionBkgColor", "altSectionBkgColor", "sectionBkgColor2",
+        "quadrant1Fill", "quadrant2Fill", "quadrant3Fill", "quadrant4Fill", "rowOdd", "rowEven",
+        "labelBackgroundColor", "compositeBackground", "altBackground", "stateBkg", "excludeBkgColor",
+        "activeTaskBkgColor", "personBkg", "requirementBackground", "faceColor",
+    ], paper);
+    set(&[
+        "primaryTextColor", "primaryBorderColor", "secondaryTextColor", "secondaryBorderColor", "tertiaryTextColor",
+        "tertiaryBorderColor", "textColor", "titleColor", "lineColor", "nodeBorder", "nodeTextColor",
+        "clusterBorder", "actorBorder", "actorTextColor", "actorLineColor", "signalColor", "signalTextColor",
+        "labelBoxBorderColor", "labelTextColor", "loopTextColor", "noteBorderColor", "noteTextColor",
+        "activationBorderColor", "classText", "relationColor", "relationLabelColor", "stateLabelColor",
+        "transitionColor", "transitionLabelColor", "specialStateColor", "taskBorderColor", "taskTextColor",
+        "taskTextOutsideColor", "taskTextLightColor", "taskTextDarkColor", "taskTextClickableColor",
+        "activeTaskBorderColor", "critBorderColor", "critBkgColor", "todayLineColor", "pieStrokeColor",
+        "pieOuterStrokeColor", "pieTitleTextColor", "pieSectionTextColor", "pieLegendTextColor",
+        "commitLabelColor", "tagLabelColor", "tagLabelBorder", "quadrantPointFill", "quadrantPointTextFill",
+        "quadrantXAxisTextFill", "quadrantYAxisTextFill", "quadrantTitleFill",
+        "quadrantInternalBorderStrokeFill", "quadrantExternalBorderStrokeFill", "quadrant1TextFill",
+        "quadrant2TextFill", "quadrant3TextFill", "quadrant4TextFill", "personBorder",
+        "requirementBorderColor", "requirementTextColor", "relationLabelBackground", "archEdgeColor",
+        "archEdgeArrowColor", "archGroupBorderColor",
+    ], ink);
+    set(&["activationBkgColor", "taskBkgColor", "commitLabelBackground", "tagLabelBackground"], greys[0]);
+    set(&["doneTaskBkgColor", "doneTaskBorderColor", "gridColor"], greys[1]);
+    for i in 0..12 {
+        v.insert(format!("pie{}", i + 1), json!(greys[i % 6]));
+        v.insert(format!("cScale{i}"), json!(greys[i % 6]));
+        for k in ["cScaleLabel", "cScalePeer", "cScaleInv"] {
+            v.insert(format!("{k}{i}"), json!(ink));
+        }
+    }
+    for i in 0..8 {
+        v.insert(format!("git{i}"), json!(ink));
+        v.insert(format!("gitInv{i}"), json!(paper));
+        v.insert(format!("gitBranchLabel{i}"), json!(paper));
+        v.insert(format!("fillType{i}"), json!(greys[i % 6]));
+        v.insert(format!("actor{i}"), json!(greys[i % 6]));
+    }
+    v.insert("darkMode".into(), json!(dark));
+    v.insert("useGradient".into(), json!(false));
+    v.insert("dropShadow".into(), json!("none"));
+    v.insert("pieOpacity".into(), json!("1"));
+    let mut xy = serde_json::Map::new();
+    xy.insert("backgroundColor".into(), json!(paper));
+    xy.insert("plotColorPalette".into(), json!(format!("{ink},#888888,{}", greys[1])));
+    for k in [
+        "titleColor", "xAxisLabelColor", "xAxisTitleColor", "xAxisTickColor", "xAxisLineColor",
+        "yAxisLabelColor", "yAxisTitleColor", "yAxisTickColor", "yAxisLineColor",
+    ] {
+        xy.insert(k.into(), json!(ink));
+    }
+    v.insert("xyChart".into(), Value::Object(xy));
+    Value::Object(v)
 }
 
-fn render_mermaid(src: &str, dark: bool) -> Result<Diagram, String> {
+fn mermaid_engine(cfg: Value) -> merman::MermaidEngine {
+    merman::MermaidEngine::new().with_site_config(merman::SourcePresentationConfig::from_value(cfg))
+}
+
+/// `hand` is the app's diagram theme. A diagram's own theme or look wins over it.
+fn render_mermaid(src: &str, dark: bool, hand: bool) -> Result<Diagram, String> {
     let src = src.to_string();
     std::panic::catch_unwind(move || {
-        let card = theme_card(&src);
-        // A themed diagram starts from the light theme, so it looks the same in both app modes.
-        let engine = mermaid_engine(dark && card.is_none());
-        let out = merman::Renderer::new().with_presentation_engine(engine).render_svg(&src);
-        out.map(|o| Diagram { svg: o.svg().to_string(), card }).map_err(|e| e.to_string())
+        // What the diagram itself asks for. A source that does not parse fails in the renderer below.
+        let meta = mermaid_engine(mermaid_config(false)).parse_metadata_sync(&src).ok();
+        let meta = meta.as_ref();
+        let authored = meta.map(|m| m.config.as_value());
+        // merman copies a lone `fontFamily` into `themeVariables`; that is not a choice of colors.
+        let themed = authored.is_some_and(|a| {
+            a.get("theme").is_some()
+                || a["themeVariables"]
+                    .as_object()
+                    .is_some_and(|v| v.keys().any(|k| k != "fontFamily" || a.get("fontFamily").is_none()))
+        });
+        let card = meta.filter(|_| themed).map(|m| {
+            m.effective_config.as_config().get_str("themeVariables.background").unwrap_or("white").to_string()
+        });
+        let sketch = !themed
+            && match authored.and_then(|a| a["look"].as_str()) {
+                Some(look) => look == "handDrawn" || look == "sketch",
+                None => hand,
+            };
+        let cfg = if themed {
+            // A themed diagram starts from the light theme, so it looks the same in both app modes.
+            mermaid_config(false)
+        } else if sketch {
+            // The UI does the drawing, so merman must not apply its own hand-drawn look as well:
+            // redrawing that gives solid dark blocks.
+            let mut cfg = mermaid_config(dark);
+            cfg["secure"] = json!(["htmlLabels", "look"]);
+            cfg
+        } else {
+            let mut cfg = mermaid_config(dark);
+            cfg["theme"] = json!("base");
+            cfg["look"] = json!("classic");
+            cfg["themeVariables"] = flat_palette(dark);
+            cfg
+        };
+        let out = merman::Renderer::new().with_presentation_engine(mermaid_engine(cfg)).render_svg(&src);
+        out.map(|o| Diagram { svg: o.svg().to_string(), card, sketch }).map_err(|e| e.to_string())
     })
     .map_err(|_| "renderer panicked".to_string())?
 }
@@ -434,10 +533,13 @@ impl Host {
                     watch_folder(s("path"), this.proxy.clone());
                     json!(null)
                 }
-                "mermaid" => match render_mermaid(&s("src"), msg["dark"].as_bool().unwrap_or(false)) {
-                    Ok(d) => json!({ "ok": true, "svg": d.svg, "card": d.card }),
-                    Err(e) => json!({ "ok": false, "error": e }),
-                },
+                "mermaid" => {
+                    let flag = |k: &str| msg[k].as_bool().unwrap_or(false);
+                    match render_mermaid(&s("src"), flag("dark"), flag("hand")) {
+                        Ok(d) => json!({ "ok": true, "svg": d.svg, "card": d.card, "sketch": d.sketch }),
+                        Err(e) => json!({ "ok": false, "error": e }),
+                    }
+                }
                 "open_external" => {
                     let u = s("url");
                     if is_external_url(&u) {
@@ -715,18 +817,21 @@ mod tests {
 
     #[test]
     fn mermaid_renders_svg_or_reports_an_error() {
-        assert!(render_mermaid("flowchart TD\n  A-->B", false).unwrap().svg.contains("<svg"));
-        assert!(render_mermaid("this is not a diagram", true).is_err());
+        assert!(render_mermaid("flowchart TD\n  A-->B", false, false).unwrap().svg.contains("<svg"));
+        assert!(render_mermaid("this is not a diagram", true, false).is_err());
     }
 
     #[test]
     fn a_diagram_that_names_a_theme_gets_that_themes_background() {
         let card = |head: &str| {
             let src = format!("{head}\nflowchart TD\n  A-->B");
-            let (light, dark) = (render_mermaid(&src, false).unwrap(), render_mermaid(&src, true).unwrap());
+            let (light, dark) = (render_mermaid(&src, false, false).unwrap(), render_mermaid(&src, true, false).unwrap());
             assert_eq!(light.card, dark.card, "{head}");
             if light.card.is_some() {
                 assert_eq!(light.svg, dark.svg, "{head}");
+                // The app's diagram theme does not touch a diagram that names its own colors.
+                let hand = render_mermaid(&src, true, true).unwrap();
+                assert!(!hand.sketch && !light.sketch && hand.svg == light.svg, "{head}");
             }
             light.card
         };
@@ -737,6 +842,33 @@ mod tests {
         assert_eq!(card(own).as_deref(), Some("#000"));
         for plain in ["", "%%{init: {'look': 'classic'}}%%", "%%{init: {'fontFamily': 'Arial'}}%%"] {
             assert_eq!(card(plain), None, "{plain}");
+        }
+    }
+
+    #[test]
+    fn a_diagram_is_flat_unless_it_or_the_app_asks_for_hand_drawn() {
+        let flow = "flowchart TD\n  A-->B";
+        let render = |head: &str, hand| render_mermaid(&format!("{head}\n{flow}"), false, hand).unwrap();
+        assert!(!render("", false).sketch);
+        assert!(render("", true).sketch);
+        assert!(!render("%%{init: {'look': 'classic'}}%%", true).sketch);
+        for head in ["%%{init: {'look': 'handDrawn'}}%%", "---\nconfig:\n  look: handDrawn\n---"] {
+            for hand in [false, true] {
+                let d = render(head, hand);
+                assert!(d.sketch, "{head}");
+                // merman's own hand-drawn strokes stay out; the UI draws them.
+                assert_eq!(d.svg, render("", true).svg, "{head}");
+            }
+        }
+    }
+
+    #[test]
+    fn flat_diagrams_are_black_and_white_in_both_modes() {
+        let src = "flowchart TD\n  A-->B";
+        for (dark, ink) in [(false, "#111111"), (true, "#e8e8e8")] {
+            let svg = render_mermaid(src, dark, false).unwrap().svg;
+            assert!(svg.contains(ink), "{ink}");
+            assert!(!svg.to_ascii_lowercase().contains("#9370db"), "default theme purple");
         }
     }
 
@@ -754,8 +886,8 @@ mod tests {
             "---\nconfig:\n  htmlLabels: true\n  flowchart:\n    htmlLabels: true\n  secure: []\n---",
         ];
         for head in heads {
-            for diagram in &diagrams {
-                let svg = render_mermaid(&format!("{head}\n{diagram}"), false).unwrap().svg;
+            for (diagram, hand) in diagrams.iter().flat_map(|d| [(d, false), (d, true)]) {
+                let svg = render_mermaid(&format!("{head}\n{diagram}"), false, hand).unwrap().svg;
                 assert!(!svg.contains("<foreignObject") && !svg.contains("<img"), "{head}\n{diagram}\n{svg}");
             }
         }
