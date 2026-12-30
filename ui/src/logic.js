@@ -113,10 +113,11 @@ export function tabSettler({ save, isDirty, autosaves, ask }) {
     await save.idle(t);
     while (isDirty(t) && autosaves(t)) if (!(await save(t, { auto: true }))) break;
     if (!isDirty(t)) return true;
+    const seen = t.disk; // what the question was about
     const r = await ask(t);
     if (r !== 0) return r === 1;
     do {
-      if (!(await save(t))) return false;
+      if (!(await save(t, { seen }))) return false;
     } while (isDirty(t));
     return true;
   };
@@ -146,6 +147,22 @@ export async function closeFromStrip(close, focusTab) {
 
 export const tabIsDirty = (path, doc, savedDoc) => (path ? !doc.eq(savedDoc) : doc.length > 0);
 
+// Whether closing the tab would lose text. A deleted file's tab holds the only copy.
+export const unsaved = (t, doc) => t.disk === 'deleted' || tabIsDirty(t.path, doc, t.savedDoc);
+
+// What to do about a tab whose file is not, or may not be, the version the tab is based on. `flag` is
+// the tab's current mark, `sameTime` that the file has the modification time the tab last saw.
+//   'same'    the file holds the tab's text: nothing is unsaved
+//   'rebase'  the file is the one the tab started from: edits stay unsaved and can be saved
+//   'reload'  there are no edits, so take the file's text
+//   'changed' both sides changed: the user has to choose
+export function diskAction({ flag, sameTime, disk, doc, saved }) {
+  if (disk === doc) return 'same';
+  // An empty `saved` may only mean that the file was missing when the session was restored.
+  if (sameTime || (flag !== 'changed' && saved !== '' && disk === saved)) return 'rebase';
+  return doc === saved ? 'reload' : 'changed';
+}
+
 // The session as saved to disk. Each tab's `state` must be current; unsaved text goes to recovery files.
 // `unread` holds saved entries whose recovery file could not be read. They are written back as they were,
 // so that a later launch can try again.
@@ -159,7 +176,7 @@ export function sessionData(tabs, active, settings, unread = []) {
         eol: t.eol,
         bom: t.bom,
         mtime: t.mtime,
-        dirty: tabIsDirty(t.path, t.state.doc, t.savedDoc),
+        dirty: unsaved(t, t.state.doc),
         sel: t.state.selection.main.head,
       })),
       ...unread,
@@ -201,11 +218,11 @@ export async function restoreTabs(session, readFile, readRecovery) {
     }
     const r = path ? await readFile(path) : null;
     if (r?.refused) refused.push({ path, error: r.error });
-    const tab = { id, path: null, text: rec, savedText: '', eol: '\n', bom: !!x.bom, mtime: 0, conflict: false, sel: x.sel || 0 };
+    const tab = { id, path: null, text: rec, savedText: '', eol: '\n', bom: !!x.bom, mtime: 0, conflict: false, deleted: false, sel: x.sel || 0 };
     if (r?.ok) {
       const disk = r.text.replace(/\r\n?/g, '\n');
       // Changed on disk under unsaved text: keep the old mtime, so that saving asks before overwriting.
-      const conflict = rec != null && !!x.mtime && r.mtime !== x.mtime && rec !== disk;
+      const conflict = rec != null && r.mtime !== x.mtime && rec !== disk;
       Object.assign(tab, {
         path: x.path,
         text: rec ?? r.text,
@@ -215,6 +232,9 @@ export async function restoreTabs(session, readFile, readRecovery) {
         mtime: conflict ? x.mtime : r.mtime,
         conflict,
       });
+    } else if (r?.missing && rec != null) {
+      // The file is gone: the tab keeps its name and is marked, and nothing writes it unasked.
+      Object.assign(tab, { path, eol: x.eol || '\n', mtime: x.mtime || 0, deleted: true });
     } else if (rec == null) {
       // A missing file, or lost recovery text, has nothing to show; an empty new tab does.
       if (x.path || x.dirty) continue;

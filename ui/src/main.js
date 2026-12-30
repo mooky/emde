@@ -5,7 +5,7 @@ import { env, refreshFx, revealFx, revealed, sourceMode } from './livepreview.js
 import { previewText } from './preview.js';
 import {
   IMG_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
-  restoreTabs, sessionData, tabIsDirty, tabScrollStep, tabMouseDown, closeFromStrip, tabCloser, inTurn, tabSettler, openDoc,
+  restoreTabs, sessionData, tabScrollStep, tabMouseDown, closeFromStrip, tabCloser, inTurn, tabSettler, openDoc, unsaved, diskAction,
 } from './logic.js';
 import { call, onHost, send } from './host.js';
 import { onLinkClick } from './links.js';
@@ -85,7 +85,8 @@ function ask(text, buttons) {
 /* ---------- tabs ---------- */
 const activeTab = () => S.active;
 const docOf = (t) => (t === S.active ? view.state.doc : t.state.doc);
-const isDirty = (t) => tabIsDirty(t.path, docOf(t), t.savedDoc);
+const isDirty = (t) => unsaved(t, docOf(t));
+const DISK_NOTE = { changed: 'Changed on disk', deleted: 'Deleted from disk' };
 
 function makeState(text) {
   return EditorState.create({ doc: text, extensions: baseExtensions({ onChange, source: S.source }) });
@@ -93,7 +94,7 @@ function makeState(text) {
 
 function makeTab({ id, path = null, text = '', eol = '\n', bom = false, mtime = 0 }) {
   const state = makeState(text);
-  return { id: id || uid(), path, eol, bom, mtime, state, savedDoc: state.doc, dirty: false, conflict: false, scroll: 0, recTimer: 0, autoTimer: 0 };
+  return { id: id || uid(), path, eol, bom, mtime, state, savedDoc: state.doc, dirty: false, disk: null, scroll: 0, recTimer: 0, autoTimer: 0 };
 }
 
 function tabTitle(t) {
@@ -117,6 +118,7 @@ function activate(t, focus = true) {
   view.setState(st);
   // A background tab's diagrams may have been built under the other theme.
   view.dispatch({ effects: refreshFx.of(null) });
+  checkTab(t);
   requestAnimationFrame(() => {
     view.scrollDOM.scrollTop = t.scroll;
     if (focus) view.focus();
@@ -141,14 +143,20 @@ function renderTabs() {
   const hadFocus = bar.contains(document.activeElement);
   bar.textContent = '';
   for (const t of S.tabs) {
-    const d = el('div', 'tab' + (t === S.active ? ' on' : '') + (t.dirty ? ' dirty' : ''));
-    d.title = t.path || 'Untitled';
+    const d = el('div', 'tab' + (t === S.active ? ' on' : '') + (t.dirty ? ' dirty' : '') + (t.disk ? ` ${t.disk}` : ''));
+    const note = DISK_NOTE[t.disk];
+    d.title = (t.path || 'Untitled') + (note ? `\n${note}` : '');
     d.setAttribute('role', 'tab');
     d.setAttribute('aria-selected', String(t === S.active));
-    d.setAttribute('aria-label', t.dirty ? `${tabTitle(t)}, unsaved` : tabTitle(t));
+    d.setAttribute('aria-label', [tabTitle(t), t.dirty && 'unsaved', note?.toLowerCase()].filter(Boolean).join(', '));
     d.tabIndex = t === S.active ? 0 : -1;
     const x = el('span', 'x', t.dirty ? '●' : '×');
     x.setAttribute('aria-hidden', 'true');
+    if (note) {
+      const warn = el('span', 'warn', '!');
+      warn.setAttribute('aria-hidden', 'true');
+      d.append(warn);
+    }
     d.append(el('span', 't', tabTitle(t)), x);
     d.onmousedown = (e) =>
       tabMouseDown(e, {
@@ -311,7 +319,16 @@ function updateStatus() {
     m.dataset.key = 'mode';
     m.title = 'Toggle source mode (Ctrl+/)';
     m.onclick = () => toggleSource();
-    keepFocus($('st-right'), () => $('st-right').replaceChildren(`${words} words`, a, m));
+    const right = [`${words} words`, a, m];
+    const cur = S.active;
+    if (cur?.disk) {
+      const w = pressable(el('span', 'btn warn', `${DISK_NOTE[cur.disk]}: resolve`));
+      w.dataset.key = 'disk';
+      w.title = 'Choose what to do (Ctrl+S). Autosave is paused for this file.';
+      w.onclick = () => saveTab(cur);
+      right.unshift(w);
+    }
+    keepFocus($('st-right'), () => $('st-right').replaceChildren(...right));
   }, 150);
 }
 
@@ -322,17 +339,31 @@ function newTab(opts = {}, focus = true) {
   return t;
 }
 
-const saveTab = inTurn(writeTab);
+// Saves and disk checks for one tab run one after another, so a check never sees half of a save.
+const inTab = inTurn((t, job, opts) => job(t, opts));
+const saveTab = Object.assign((t, opts) => inTab(t, writeTab, opts), { idle: inTab.idle });
+const checkTab = (t) => inTab(t, syncDisk);
+const checkExternal = () => Promise.all(S.tabs.map(checkTab));
 
 // False if the user cancels or the save fails.
 const settleTab = tabSettler({
   save: saveTab,
   isDirty,
-  autosaves: (t) => t.path && S.autosave && !t.conflict,
-  ask: (t) => ask(`Save changes to ${tabTitle(t)}?`, ['Save', "Don't save", 'Cancel']),
+  autosaves: (t) => t.path && S.autosave && !t.disk,
+  ask: (t) => {
+    const name = tabTitle(t);
+    const text = t.disk === 'deleted' ? `${name} was deleted from disk. Save it again before closing?` : `Save changes to ${name}?`;
+    return ask(text, ['Save', "Don't save", 'Cancel']);
+  },
 });
 
-const closeTab = tabCloser(S.tabs, settleTab, (t, i, focus) => {
+// The disk is looked at first: a file can go or change without the app hearing of it.
+const settleClose = async (t) => {
+  await checkTab(t);
+  return settleTab(t);
+};
+
+const closeTab = tabCloser(S.tabs, settleClose, (t, i, focus) => {
   clearTimeout(t.recTimer);
   clearTimeout(t.autoTimer);
   if (S.active === t) {
@@ -358,8 +389,7 @@ function onChange(u) {
     scheduleArticles(300);
     clearTimeout(t.recTimer);
     if (d) t.recTimer = setTimeout(() => writeRecovery(t), 1000);
-    clearTimeout(t.autoTimer);
-    if (d && t.path && S.autosave) t.autoTimer = setTimeout(() => saveTab(t, { auto: true }), 1500);
+    autosaveSoon(t);
     scheduleSession();
   } else if (u.selectionSet) {
     scheduleOutline(250);
@@ -370,37 +400,52 @@ function writeRecovery(t) {
   if (isDirty(t)) send('recovery_write', { rid: t.id, text: docOf(t).toString() });
 }
 
+function autosaveSoon(t) {
+  clearTimeout(t.autoTimer);
+  if (t.dirty && t.path && S.autosave) t.autoTimer = setTimeout(() => saveTab(t, { auto: true }), 1500);
+}
+
 /* ---------- save / open ---------- */
-async function writeTab(t, { as = false, auto = false } = {}) {
+// `seen` is the disk state the user was told of before choosing to save.
+async function writeTab(t, { as = false, auto = false, seen = null, tries = 0 } = {}) {
   let path = t.path;
+  // The mtime the file must still have (0: there must be none). Null after the save dialog, which asks itself.
+  let expect = null;
   if (!path || as) {
     if (auto) return false;
     const name = path ? baseName(path) : 'Untitled.md';
     path = await call('save_dialog', { name, dir: path ? dirName(path) : S.folder || '' });
     if (!path) return false;
-  } else if (t.mtime) {
-    const st = await call('stat', { path });
-    if (st.exists && st.mtime !== t.mtime) {
-      if (auto) {
-        t.conflict = true;
-        return false;
-      }
+  } else {
+    await syncDisk(t);
+    path = t.path;
+    expect = t.mtime;
+    if (t.disk === 'deleted') {
+      if (auto) return false;
+      if (seen !== 'deleted' && (await ask(`${baseName(path)} was deleted from disk.`, ['Save it again', 'Cancel'])) !== 0) return false;
+      expect = 0;
+    } else if (t.disk) {
+      if (auto) return false;
+      const { mtime } = await call('stat', { path });
       const r = await ask(`${baseName(path)} changed on disk since it was opened.`, ['Overwrite', 'Reload from disk', 'Cancel']);
       if (r === 1) return reloadTab(t);
       if (r !== 0) return false;
+      expect = mtime;
     }
   }
   const doc = openDoc(S.tabs, t, docOf);
   if (!doc) return true; // closed while this save waited
   const text = t.eol === '\r\n' ? doc.toString().replace(/\n/g, '\r\n') : doc.toString();
-  const r = await call('write_file', { path, text, bom: t.bom });
+  const r = await call('write_file', { path, text, bom: t.bom, expect });
   if (!r.ok) {
+    // The file changed after it was checked: look again, and ask again if that is still so.
+    if (r.changed && tries < 2) return writeTab(t, { auto, tries: tries + 1 });
     if (!auto) await ask(`Could not save: ${r.error}`, ['OK']);
     return false;
   }
   t.path = path;
   t.mtime = r.mtime;
-  t.conflict = false;
+  t.disk = null;
   t.savedDoc = doc;
   t.dirty = isDirty(t);
   if (t === S.active) env.docDir = dirName(path);
@@ -414,6 +459,55 @@ async function writeTab(t, { as = false, auto = false } = {}) {
   return true;
 }
 
+// Marks a tab whose file was deleted or changed, or clears the mark.
+function setDisk(t, disk) {
+  if (t.disk === disk) return;
+  t.disk = disk;
+  t.dirty = isDirty(t);
+  if (disk === 'deleted') {
+    // The tab may now hold the only copy.
+    writeRecovery(t);
+    saveSession();
+  } else scheduleSession();
+  if (!disk) autosaveSoon(t);
+  renderTabs();
+  updateTitle();
+  updateStatus();
+}
+
+// Compares a tab with its file. Unsaved edits are never replaced here.
+async function syncDisk(t) {
+  const path = t.path;
+  if (!path) return;
+  const current = () => S.tabs.includes(t) && t.path === path;
+  const st = await call('stat', { path });
+  if (!current()) return;
+  if (!st.exists) return setDisk(t, 'deleted');
+  if (st.mtime === t.mtime && !t.disk) return;
+  const r = await call('read_file', { path });
+  if (!current()) return;
+  if (!r.ok) {
+    if (r.missing) return setDisk(t, 'deleted');
+    // No longer text emde can read: say so once.
+    if (r.refused && t.disk !== 'changed') openFailed(path, r.error);
+    return setDisk(t, 'changed');
+  }
+  const disk = r.text.replace(/\r\n?/g, '\n');
+  const action = diskAction({ flag: t.disk, sameTime: r.mtime === t.mtime, disk, doc: docOf(t).toString(), saved: t.savedDoc.toString() });
+  if (action === 'reload') return applyDisk(t, r);
+  if (action === 'changed') return setDisk(t, 'changed');
+  t.savedDoc = action === 'same' ? docOf(t) : makeState(disk).doc;
+  t.mtime = r.mtime;
+  t.bom = r.bom;
+  t.eol = r.text.includes('\r\n') ? '\r\n' : '\n';
+  const dirty = t.dirty;
+  if (t.disk) setDisk(t, null);
+  else if ((t.dirty = isDirty(t)) !== dirty) {
+    renderTabs();
+    updateTitle();
+  }
+}
+
 // Messages about files that could not be opened. Not awaited, so that start-up carries on and the window
 // is shown; those not yet dismissed are listed together.
 const failures = [];
@@ -424,24 +518,15 @@ function openFailed(path, error) {
   });
 }
 
-async function reloadTab(t) {
-  const r = await call('read_file', { path: t.path });
-  if (!r.ok) {
-    // The file is no longer text emde can read: say so once, and keep autosave away from it.
-    if (r.refused) {
-      if (!t.conflict) openFailed(t.path, r.error);
-      t.conflict = true;
-    }
-    return false;
-  }
-  const text = r.text.replace(/\r\n?/g, '\n');
-  const st = makeState(text);
+// Replaces the tab's text with what was read from its file.
+function applyDisk(t, r) {
+  const st = makeState(r.text.replace(/\r\n?/g, '\n'));
   t.eol = r.text.includes('\r\n') ? '\r\n' : '\n';
   t.bom = r.bom;
   t.mtime = r.mtime;
   t.savedDoc = st.doc;
   t.dirty = false;
-  t.conflict = false;
+  t.disk = null;
   if (S.active === t) {
     const head = Math.min(view.state.selection.main.head, st.doc.length);
     const effects = view.state.field(revealed) ? revealFx.of(null) : [];
@@ -449,7 +534,20 @@ async function reloadTab(t) {
   } else t.state = st;
   renderTabs();
   updateTitle();
+  updateStatus();
   scheduleOutline(0);
+  scheduleSession();
+}
+
+// The user's choice to drop their edits for the file's text.
+async function reloadTab(t) {
+  const r = await call('read_file', { path: t.path });
+  if (!r.ok) {
+    if (r.missing) setDisk(t, 'deleted');
+    else openFailed(t.path, r.error);
+    return false;
+  }
+  applyDisk(t, r);
   return true;
 }
 
@@ -903,6 +1001,18 @@ function flushState() {
   saveSession();
 }
 
+// Before the window closes. What is unsaved goes first, in case a file is slow to answer; then a
+// deleted file's tab is marked, which saves its text too.
+async function flushAll() {
+  flushState();
+  await Promise.all(
+    S.tabs.map(async (t) => {
+      const path = t.path;
+      if (path && !(await call('stat', { path })).exists && t.path === path) setDisk(t, 'deleted');
+    }),
+  );
+}
+
 async function restoreSession() {
   const raw = await call('session_load');
   let s = null;
@@ -930,7 +1040,7 @@ async function restoreSession() {
   for (const x of tabs) {
     const t = makeTab(x);
     if (x.path) t.savedDoc = makeState(x.savedText).doc;
-    t.conflict = x.conflict;
+    t.disk = x.deleted ? 'deleted' : x.conflict ? 'changed' : null;
     t.state = t.state.update({ selection: { anchor: openCaret(t.state.doc, Math.min(x.sel, t.state.doc.length)) } }).state;
     t.dirty = isDirty(t);
     S.tabs.push(t);
@@ -991,44 +1101,25 @@ async function init() {
 
   onHost((m) => {
     if (m.type === 'open_paths') handlePaths(m.paths);
-    else if (m.type === 'fs_changed') refreshFolder();
+    // Renames are followed first, so that a renamed file is not marked as deleted.
+    else if (m.type === 'fs_changed') refreshFolder().then(checkExternal);
     else if (m.type === 'flush_and_exit') {
-      flushState();
-      send('exit_now');
+      flushAll().then(() => send('exit_now'));
     } else if (m.type === 'maximized') setMaximized(m.on);
     else if (m.type === 'max_hover') $('win-max').classList.toggle('hover', m.on);
     else if (m.type === 'flush') {
-      flushState();
-      send('flushed');
+      flushAll().then(() => send('flushed'));
     }
   });
 
   window.addEventListener('focus', () => {
-    checkExternal();
-    refreshFolder();
+    refreshFolder().then(checkExternal);
   });
   window.addEventListener('contextmenu', (e) => {
     if (!e.target.closest?.('.cm-content')) e.preventDefault();
   });
   window.addEventListener('keydown', onKey, true);
   window.addEventListener('dragover', (e) => e.preventDefault());
-}
-
-let extBusy = false;
-async function checkExternal() {
-  if (extBusy) return;
-  extBusy = true;
-  try {
-    for (const t of [...S.tabs]) {
-      if (!t.path) continue;
-      const st = await call('stat', { path: t.path });
-      if (!st.exists || st.mtime === t.mtime) continue;
-      if (!isDirty(t)) await reloadTab(t);
-      else t.conflict = true;
-    }
-  } finally {
-    extBusy = false;
-  }
 }
 
 function onKey(e) {

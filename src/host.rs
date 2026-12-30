@@ -236,7 +236,8 @@ fn decode(bytes: Vec<u8>) -> Option<(String, bool)> {
     Some((text, bom))
 }
 
-/// `refused` marks a file that was read but is not text emde can write back unchanged.
+/// `refused` marks a file that was read but is not text emde can write back unchanged; `missing` one
+/// that is not there.
 fn read_file(path: &str) -> Value {
     match std::fs::read(path) {
         Ok(b) => match decode(b) {
@@ -245,7 +246,7 @@ fn read_file(path: &str) -> Value {
             }
             None => json!({ "ok": false, "refused": true, "error": NOT_UTF8 }),
         },
-        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+        Err(e) => json!({ "ok": false, "missing": e.kind() == std::io::ErrorKind::NotFound, "error": e.to_string() }),
     }
 }
 
@@ -257,7 +258,10 @@ fn read_recovery(dir: &Path, rid: &str) -> Value {
     }
 }
 
-fn write_file(path: &str, text: &str, bom: bool) -> Value {
+/// `expect` is the modification time of the version the page means to replace, 0 if there must be no
+/// file, and None if the user has just picked the name in the save dialog. Any other file is left alone
+/// and reported as `changed`, so that a save never overwrites or recreates a file unasked.
+fn write_file(path: &str, text: &str, bom: bool, expect: Option<f64>) -> Value {
     let p = std::path::PathBuf::from(path);
     let fail = |error: String| json!({ "ok": false, "error": error });
     if text.contains('\0') {
@@ -272,6 +276,12 @@ fn write_file(path: &str, text: &str, bom: bool) -> Value {
         }
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return fail(e.to_string()),
         _ => {}
+    }
+    if let Some(expect) = expect {
+        // Within a microsecond: the number has been through the page and back as decimal text.
+        if (mtime_ms(&p) - expect).abs() > 0.001 {
+            return json!({ "ok": false, "changed": true, "error": "the file changed on disk" });
+        }
     }
     let data = if bom { format!("{BOM}{text}") } else { text.to_string() };
     match store::write_atomic(&p, data.as_bytes()) {
@@ -525,7 +535,10 @@ impl Host {
                     json!(d.save_file().map(|p| p.to_string_lossy().to_string()))
                 }
                 "read_file" => read_file(&s("path")),
-                "write_file" => write_file(&s("path"), &s("text"), msg["bom"].as_bool().unwrap_or(false)),
+                "write_file" => {
+                    let bom = msg["bom"].as_bool().unwrap_or(false);
+                    write_file(&s("path"), &s("text"), bom, msg["expect"].as_f64())
+                }
                 "stat" => stat(&s("path")),
                 "list_dir" => list_dir(&s("path")),
                 "list_articles" => json!(list_articles(&s("path"))),
@@ -689,7 +702,8 @@ mod tests {
         assert_eq!(r["bom"], true);
         assert!(r["mtime"].as_f64().unwrap() > 0.0);
         let missing = read_file(s(&t.path().join("none.md")));
-        assert_eq!(missing["ok"], false);
+        assert_eq!((&missing["ok"], &missing["missing"]), (&json!(false), &json!(true)));
+        assert_eq!(read_file(s(t.path()))["missing"], false);
         assert!(missing["error"].is_string());
     }
 
@@ -700,7 +714,7 @@ mod tests {
             let p = t.file("a.md", data);
             let r = read_file(s(&p));
             assert_eq!(r["ok"], true, "{data:?}");
-            assert_eq!(write_file(s(&p), r["text"].as_str().unwrap(), r["bom"].as_bool().unwrap())["ok"], true);
+            assert_eq!(write_file(s(&p), r["text"].as_str().unwrap(), r["bom"].as_bool().unwrap(), r["mtime"].as_f64())["ok"], true);
             assert_eq!(std::fs::read(&p).unwrap(), data.as_bytes(), "{data:?}");
         }
     }
@@ -722,7 +736,7 @@ mod tests {
             assert_eq!((&r["ok"], &r["refused"]), (&json!(false), &json!(true)), "{name}");
             assert!(r.get("text").is_none(), "{name}");
             for bom in [false, true] {
-                assert_eq!(write_file(s(&p), "new", bom)["ok"], false, "{name}");
+                assert_eq!(write_file(s(&p), "new", bom, None)["ok"], false, "{name}");
             }
             assert_eq!(std::fs::read(&p).unwrap(), data, "{name}");
         }
@@ -733,7 +747,7 @@ mod tests {
     fn write_file_does_not_create_a_file_it_could_not_reopen() {
         let t = TempDir::new();
         let p = t.path().join("a.md");
-        assert_eq!(write_file(s(&p), "a\0b", false)["ok"], false);
+        assert_eq!(write_file(s(&p), "a\0b", false, None)["ok"], false);
         assert!(!p.exists());
     }
 
@@ -748,13 +762,33 @@ mod tests {
     fn write_file_and_stat() {
         let t = TempDir::new();
         let p = t.path().join("a.md");
-        let w = write_file(s(&p), "body", false);
+        let w = write_file(s(&p), "body", false, None);
         assert_eq!(w["ok"], true);
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "body");
         assert_eq!(stat(s(&p)), json!({ "mtime": w["mtime"], "exists": true, "isDir": false }));
         assert_eq!(stat(s(t.path()))["isDir"], true);
         assert_eq!(stat(s(&t.path().join("none"))), json!({ "mtime": 0.0, "exists": false, "isDir": false }));
-        assert_eq!(write_file(s(&t.path().join("no").join("a.md")), "x", false)["ok"], false);
+        assert_eq!(write_file(s(&t.path().join("no").join("a.md")), "x", false, None)["ok"], false);
+    }
+
+    #[test]
+    fn write_file_leaves_a_file_that_is_not_the_expected_one() {
+        let t = TempDir::new();
+        let p = t.file("a.md", "one");
+        // As the page sends it back.
+        let mtime: Value = serde_json::from_str(&read_file(s(&p))["mtime"].to_string()).unwrap();
+        let mtime = mtime.as_f64().unwrap();
+        for stale in [mtime - 1000.0, mtime + 1000.0, 0.0] {
+            let w = write_file(s(&p), "two", false, Some(stale));
+            assert_eq!((&w["ok"], &w["changed"]), (&json!(false), &json!(true)), "{stale}");
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), "one");
+        }
+        assert_eq!(write_file(s(&p), "two", false, Some(mtime))["ok"], true);
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!(write_file(s(&p), "two", false, Some(mtime))["changed"], true);
+        assert!(!p.exists(), "a deleted file was recreated unasked");
+        assert_eq!(write_file(s(&p), "two", false, Some(0.0))["ok"], true);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "two");
     }
 
     #[test]
