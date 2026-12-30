@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod assoc;
 mod chrome;
 mod host;
 mod nav;
@@ -70,10 +71,10 @@ fn main() {
     let t0 = std::time::Instant::now();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--register") {
-        std::process::exit(store::register_file_association(true));
+        std::process::exit(assoc::register_file_association(true));
     }
     if args.iter().any(|a| a == "--unregister") {
-        std::process::exit(store::register_file_association(false));
+        std::process::exit(assoc::register_file_association(false));
     }
     let paths: Vec<String> = args
         .iter()
