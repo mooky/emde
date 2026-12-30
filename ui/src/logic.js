@@ -187,7 +187,8 @@ export function sessionData(tabs, active, settings, unread = []) {
 }
 
 // The tabs to reopen from a saved session, in order, the index of the active one (-1 if it is gone), and
-// the `unread` entries for `sessionData`, and the files that were `refused` as not UTF-8. `readFile` and `readRecovery` are the native calls.
+// the `unread` entries for `sessionData`, a message in `lost` for each of those, and the files that were `refused` as
+// not UTF-8. `readFile` and `readRecovery` are the native calls.
 export async function restoreTabs(session, readFile, readRecovery) {
   const entries = session.tabs || [];
   const recs = [];
@@ -196,6 +197,7 @@ export async function restoreTabs(session, readFile, readRecovery) {
   const samePath = (x, test) => entries.some((y, j) => y !== x && y.path === x.path && test(y, j));
   const tabs = [];
   const unread = [];
+  const lost = [];
   const refused = [];
   let active = -1;
   let activeEntry = entries[session.active];
@@ -205,6 +207,8 @@ export async function restoreTabs(session, readFile, readRecovery) {
     let { id, path } = x;
     if (failed) {
       unread.push({ ...x, unread: true });
+      const name = path ? baseName(path) : 'an untitled document';
+      lost.push(`Could not restore unsaved text for ${name}: ${recs[i].error}\nThe recovery file is kept.`);
       // Show the file as it is on disk, once, under a new id so that edits cannot replace the unread text.
       if (!path || samePath(x, (y, j) => !y.unread || (j < i && recs[j]?.ok === false))) continue;
       id = null;
@@ -243,5 +247,5 @@ export async function restoreTabs(session, readFile, readRecovery) {
     if (x === activeEntry) active = tabs.length;
     tabs.push(tab);
   }
-  return { tabs, active, unread, refused };
+  return { tabs, active, unread, lost, refused };
 }

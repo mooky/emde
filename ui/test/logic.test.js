@@ -167,6 +167,19 @@ test('unsaved text whose recovery file could not be read comes back on a later l
   assert.deepEqual(Object.keys(recovery).sort(), ['f', 'u']);
 });
 
+test('every unreadable recovery file is reported by document name, and said to be kept', async () => {
+  const start = { v: 1, active: 0, tabs: [entry('u', null), entry('f', 'C:\\dir\\f.md'), entry('ok', null)] };
+  const { lost } = await restoreTabs(
+    start,
+    async () => ({ ok: true, text: 'on disk', mtime: 9 }),
+    async (id) => (id === 'ok' ? { ok: true, text: 'fine' } : { ok: false, error: 'locked' }),
+  );
+  assert.deepEqual(lost, [
+    'Could not restore unsaved text for an untitled document: locked\nThe recovery file is kept.',
+    'Could not restore unsaved text for f.md: locked\nThe recovery file is kept.',
+  ]);
+});
+
 test('text typed after a failed read and the recovered text are both kept', async () => {
   const recovery = { f: 'file unsaved' };
   const start = { v: 1, active: 0, tabs: [entry('f', 'C:\\f.md')] };
