@@ -157,37 +157,6 @@ pub fn gc_recovery(dir: &Path, keep: &[String]) {
     }
 }
 
-/// Per-user (HKCU) file association; no admin rights needed.
-pub fn register_file_association(add: bool) -> i32 {
-    let exe = std::env::current_exe().unwrap().to_string_lossy().to_string();
-    let reg = |args: &[&str]| {
-        std::process::Command::new("reg")
-            .args(args)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-    };
-    let mut ok = true;
-    if add {
-        let cmd = format!("\"{exe}\" \"%1\"");
-        ok &= reg(&["add", r"HKCU\Software\Classes\emde.markdown", "/ve", "/d", "Markdown Document", "/f"]);
-        ok &= reg(&["add", r"HKCU\Software\Classes\emde.markdown\shell\open\command", "/ve", "/d", &cmd, "/f"]);
-        let icon = format!("\"{exe}\",0");
-        ok &= reg(&["add", r"HKCU\Software\Classes\emde.markdown\DefaultIcon", "/ve", "/d", &icon, "/f"]);
-        for ext in [".md", ".markdown", ".mdown"] {
-            ok &= reg(&["add", &format!(r"HKCU\Software\Classes\{ext}"), "/ve", "/d", "emde.markdown", "/f"]);
-        }
-    } else {
-        reg(&["delete", r"HKCU\Software\Classes\emde.markdown", "/f"]);
-        for ext in [".md", ".markdown", ".mdown"] {
-            reg(&["delete", &format!(r"HKCU\Software\Classes\{ext}"), "/f"]);
-        }
-    }
-    if ok { 0 } else { 1 }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
