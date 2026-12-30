@@ -10,6 +10,7 @@ mod store;
 #[cfg(test)]
 mod testutil;
 
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use tao::{
@@ -78,14 +79,29 @@ fn full_path(arg: &str) -> Option<String> {
     Some(plain_path(&std::path::absolute(arg).ok()?.to_string_lossy()))
 }
 
+/// `path` with its last part spelled as `on_disk` has it. A root has no name of its own, even when
+/// it stands for a folder that does.
+fn with_disk_name(mut path: PathBuf, on_disk: &Path) -> PathBuf {
+    if let (Some(_), Some(name)) = (path.file_name(), on_disk.file_name()) {
+        path.set_file_name(name);
+    }
+    path
+}
+
 /// The path to open for a command-line argument, or None if nothing is there.
 fn startup_path(arg: &str) -> Option<String> {
-    let path = full_path(arg)?;
+    // Rebuilding from the parts drops a trailing separator.
+    let path: PathBuf = Path::new(&full_path(arg)?).components().collect();
     // Saving replaces the file at the path, so follow a link here to leave the link in place.
     if std::fs::symlink_metadata(&path).ok()?.is_symlink() {
         return Some(plain_path(&std::fs::canonicalize(&path).ok()?.to_string_lossy()));
     }
-    Some(path)
+    // Saving also gives the file this name, so take the disk's spelling over the argument's.
+    let path = match std::fs::canonicalize(&path) {
+        Ok(on_disk) => with_disk_name(path, &on_disk),
+        Err(_) => path,
+    };
+    Some(path.to_string_lossy().into_owned())
 }
 
 /// The embedded icon at the size Windows wants for `metric` (SM_CXSMICON or SM_CXICON).
@@ -315,7 +331,6 @@ fn send_maximized(webview: &wry::WebView, on: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     #[test]
     fn share_paths_keep_their_unc_form() {
@@ -357,6 +372,31 @@ mod tests {
         // Tests run in the package folder.
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
         assert_eq!(startup_path("Cargo.toml").as_deref(), manifest.to_str());
+    }
+
+    #[test]
+    fn startup_paths_spell_the_name_as_the_disk_does() {
+        let dir = testutil::TempDir::new();
+        let file = dir.file("Case.md", "x");
+        let typed = dir.path().join("CASE.MD");
+        assert_eq!(startup_path(typed.to_str().unwrap()).as_deref(), file.to_str());
+    }
+
+    #[test]
+    fn startup_paths_drop_a_trailing_separator() {
+        let dir = testutil::TempDir::new();
+        let folder = dir.path().join("notes");
+        std::fs::create_dir(&folder).unwrap();
+        for end in [r"\", "/"] {
+            let typed = format!("{}{end}", folder.display());
+            assert_eq!(startup_path(&typed).as_deref(), folder.to_str(), "{typed}");
+        }
+    }
+
+    #[test]
+    fn a_root_does_not_take_the_name_of_what_it_stands_for() {
+        let on_disk = Path::new(r"\\?\UNC\host.invalid\share\sub");
+        assert_eq!(with_disk_name(PathBuf::from(r"Q:\"), on_disk), Path::new(r"Q:\"));
     }
 
     #[test]
