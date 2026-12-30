@@ -204,8 +204,6 @@ body.nosidebar #sidebar { display: none; }
 .cm-mmd svg { max-width: 100%; height: auto; }
 /* White unless the theme's own background color parses. */
 .cm-mmd.themed { background-color: #fff; border-radius: 6px; padding: 10px; }
-/* merman sizes HTML labels (kanban) a little narrower than the font draws them. */
-.cm-mmd foreignObject { overflow: visible; }
 /* Hand-drawn diagrams (sketch.js). Virgil is used for diagram labels only. */
 @font-face { font-family: 'Virgil'; src: url('/virgil.woff2') format('woff2'); font-display: swap; }
 .cm-mmd svg.sketch, .cm-mmd svg.sketch :is(text, tspan) { font-family: 'Virgil', 'Segoe UI', sans-serif !important; }

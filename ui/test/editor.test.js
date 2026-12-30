@@ -6,7 +6,7 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 // host.js registers its callbacks on `window` when imported.
 globalThis.window = {};
 const { headings } = await import('../src/editor.js');
-const { bandOpacity, textOn } = await import('../src/flat.js');
+const { bandOpacity, textOn, widenLabels } = await import('../src/flat.js');
 const { env, imageUrl } = await import('../src/livepreview.js');
 
 test('outline lists headings, not the ones inside code', () => {
@@ -70,4 +70,15 @@ test('background bands are thinned until the ink reads on them', () => {
   assert.equal(bandOpacity('rgb(255, 240, 200)', false), 1);
   assert.ok(bandOpacity('rgb(255, 240, 200)', true) < 0.6);
   assert.ok(bandOpacity('rgb(20, 20, 60)', false) < 0.8);
+});
+
+test('labels merman sizes too narrow get a bounded amount of extra width', () => {
+  const box = (width, centered) => {
+    const attrs = { width };
+    return { attrs, getAttribute: (k) => attrs[k], setAttribute: (k, v) => (attrs[k] = v), closest: () => centered };
+  };
+  const boxes = [box('40', true), box('1000', false)];
+  widenLabels({ getAttribute: () => 'kanban', querySelectorAll: () => boxes });
+  assert.deepEqual(boxes[0].attrs, { width: '54', x: '-7' });
+  assert.deepEqual(boxes[1].attrs, { width: '1032' });
 });
