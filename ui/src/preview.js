@@ -24,11 +24,20 @@ function plain(line) {
   return show(text);
 }
 
-// A fenced block (group 1, kept as is) or a complete known HTML tag, which may span lines.
-// A "<" after an odd number of backslashes is escaped, so it does not start a tag.
+// One left-to-right pass, so that whatever opens first wins: a tag or comment inside code is
+// literal text, and a backtick inside a tag or comment does not open code. In order:
+// a fenced block (group 1), an escape or a code span (group 4), a comment, a complete known HTML tag.
 const NAMES = 'a|abbr|address|article|aside|audio|b|blockquote|body|br|button|caption|center|cite|code|col|colgroup|dd|del|details|dfn|div|dl|dt|em|figcaption|figure|font|footer|h[1-6]|head|header|hr|html|i|iframe|img|input|ins|kbd|label|li|link|main|mark|meta|nav|ol|p|picture|pre|q|s|samp|script|section|small|source|span|strong|style|sub|summary|sup|svg|table|tbody|td|tfoot|th|thead|tr|track|u|ul|var|video|wbr';
-const TAG = new RegExp(
-  `(^ {0,3}(([\`~])\\3{2,})[^]*?(?:^ {0,3}\\2\\3*[ \\t]*$|(?![^])))|(?<!(?<!\\\\)(?:\\\\\\\\)*\\\\)</?(?:${NAMES})(?![\\w-])(?:\\s+[\\w:-]+(?:\\s*=\\s*(?:"[^"]*"|'[^']*'|[^\\s"'=<>\`]+))?)*\\s*/?>`,
+// A line break that a code span can run across: the paragraph goes on, and it is not after a heading.
+const SOFT = '(?<!^ {0,3}#{1,6}[ \\t][^\\n]*)\\n(?![ \\t]*\\r?$|[ \\t]*(?:#{1,6}\\s|```|~~~|\\||[-*+]\\s|\\d+[.)]\\s))';
+const TOKEN = new RegExp(
+  [
+    '(^ {0,3}(([`~])\\3{2,})[^]*?(?:^ {0,3}\\2\\3*[ \\t]*$|(?![^])))',
+    // A backtick run without a matching one is taken on its own, as literal text.
+    `(\\\\[^\\n]|(\`+)(?:(?:[^\\n]|${SOFT})*?(?<!\`)\\5(?!\`))?)`,
+    '<!--[^]*?(?:-->|(?![^]))',
+    `</?(?:${NAMES})(?![\\w-])(?:\\s+[\\w:-]+(?:\\s*=\\s*(?:"[^"]*"|'[^']*'|[^\\s"'=<>\`]+))?)*\\s*/?>`,
+  ].join('|'),
   'gim',
 );
 
@@ -36,9 +45,9 @@ const TAG = new RegExp(
 // skipping frontmatter, comments, rules and link definitions.
 export function previewText(src, max = 200) {
   const text = src
-    .replace(/^---\r?\n[\s\S]*?\r?\n(---|\.\.\.)[ \t]*(\r?\n|$)/, '')
-    .replace(/(?<!(?<!\\)(?:\\\\)*\\)<!--[\s\S]*?(-->|$)/g, '')
-    .replace(TAG, (_, fenced) => fenced || '');
+    // The same lines the editor takes as front matter (see frontmatter.js).
+    .replace(/^---[ \t]*\r?\n(?:[^\n]*\n)*?(---|\.\.\.)[ \t]*\r?(\n|$)/, '')
+    .replace(TOKEN, (_, fenced, run, char, literal) => fenced || literal || '');
   const out = [];
   let fence = '';
   let length = 0;
