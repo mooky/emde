@@ -151,8 +151,10 @@ const TYPES = {
     });
   },
   treemap(each, { ink }, dark) {
-    each('.treemapSection, .treemapLeaf', (e) => {
-      force(e, { stroke: ink, 'stroke-width': '1', 'stroke-opacity': '1' });
+    each('rect.treemapSection, rect.treemapLeaf', (e) => {
+      // A classDef stroke stays.
+      if (colorless(e.style.stroke)) force(e, { stroke: ink });
+      force(e, { 'stroke-width': '1', 'stroke-opacity': '1' });
       const color = e.style.fill && !colorless(e.style.fill) && textOn(e.style.fill, dark);
       if (color) for (const t of e.parentNode.querySelectorAll(':scope > text')) force(t, { fill: color });
     });
@@ -218,7 +220,11 @@ export function flat(svg, dark) {
     if (t.closest('[class*="attribute-"]') || t.style.fill) continue;
     let e = t;
     while (e !== svg && !e.style.color) e = e.parentNode;
-    if (e !== svg) continue;
+    if (e !== svg) {
+      // merman puts the chosen color on the label group, but SVG text paints with fill.
+      for (const x of [t, ...t.querySelectorAll('tspan')]) force(x, { fill: e.style.color });
+      continue;
+    }
     const fill = chosenFill(t.closest('.node, .cluster'));
     const color = fill && textOn(fill, dark);
     if (color) for (const e of [t, ...t.querySelectorAll('tspan')]) force(e, { fill: color });

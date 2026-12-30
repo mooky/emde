@@ -6,7 +6,7 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 // host.js registers its callbacks on `window` when imported.
 globalThis.window = {};
 const { headings } = await import('../src/editor.js');
-const { bandOpacity, textOn, widenLabels } = await import('../src/flat.js');
+const { bandOpacity, flat, textOn, widenLabels } = await import('../src/flat.js');
 const { env, imageUrl } = await import('../src/livepreview.js');
 
 test('outline lists headings, not the ones inside code', () => {
@@ -81,4 +81,18 @@ test('labels merman sizes too narrow get a bounded amount of extra width', () =>
   widenLabels({ getAttribute: () => 'kanban', querySelectorAll: () => boxes });
   assert.deepEqual(boxes[0].attrs, { width: '54', x: '-7' });
   assert.deepEqual(boxes[1].attrs, { width: '1032' });
+});
+
+test('a chosen text color is painted as the fill of flat diagram text', () => {
+  const painted = [];
+  const element = (name, color) => ({
+    style: { color, fill: '', setProperty: (k, v) => painted.push([name, k, v]) },
+    closest: () => null,
+    querySelectorAll: () => [],
+  });
+  const tspan = element('tspan', '');
+  const text = Object.assign(element('text', ''), { parentNode: element('label', '#ffffff'), querySelectorAll: () => [tspan] });
+  const svg = { getAttribute: () => 'flowchart-v2', querySelectorAll: (s) => (s === '.node text, .cluster text' ? [text] : []) };
+  flat(svg, false);
+  assert.deepEqual(painted, [['text', 'fill', '#ffffff'], ['tspan', 'fill', '#ffffff']]);
 });
