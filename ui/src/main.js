@@ -1,5 +1,6 @@
 import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
+import { syntaxTreeAvailable } from '@codemirror/language';
 import { baseExtensions, headings, modeComp } from './editor.js';
 import { env, refreshFx, revealFx, revealed, sourceMode } from './livepreview.js';
 import { previewText } from './preview.js';
@@ -945,6 +946,8 @@ function scheduleOutline(ms) {
 }
 function renderOutline() {
   keepFocus($('outline'), buildOutline);
+  // A very long document takes several passes to parse.
+  if (!syntaxTreeAvailable(view.state)) scheduleOutline(0);
 }
 function buildOutline() {
   const box = $('outline');

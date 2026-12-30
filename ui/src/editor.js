@@ -1,7 +1,7 @@
 import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, drawSelection, dropCursor, highlightSpecialChars, keymap } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
-import { LanguageDescription, syntaxHighlighting, syntaxTree } from '@codemirror/language';
+import { LanguageDescription, ensureSyntaxTree, syntaxHighlighting, syntaxTree } from '@codemirror/language';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search';
 import { classHighlighter } from '@lezer/highlight';
@@ -89,10 +89,13 @@ export function baseExtensions({ onChange, source }) {
   ];
 }
 
-export function headings(state) {
+// The tree in the state may stop well short of the end, so parse the rest, for at most `timeout`
+// milliseconds. When that is not enough, a later call carries on where this one stopped.
+export function headings(state, timeout = 50) {
   const out = [];
   const doc = state.doc;
-  syntaxTree(state).iterate({
+  const tree = ensureSyntaxTree(state, doc.length, timeout) ?? syntaxTree(state);
+  tree.iterate({
     enter(n) {
       const m = /^(?:ATX|Setext)Heading(\d)$/.exec(n.name);
       if (m) {
