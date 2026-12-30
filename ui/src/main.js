@@ -515,11 +515,12 @@ async function syncDisk(t) {
   }
 }
 
-// Messages about files that could not be opened. Not awaited, so that start-up carries on and the window
-// is shown; those not yet dismissed are listed together.
+// Messages about files that could not be opened or restored. Not awaited, so that start-up carries on and
+// the window is shown; those not yet dismissed are listed together.
 const failures = [];
-function openFailed(path, error) {
-  const shown = failures.push(`Could not open ${baseName(path)}: ${error}`);
+const openFailed = (path, error) => report(`Could not open ${baseName(path)}: ${error}`);
+function report(message) {
+  const shown = failures.push(message);
   ask(failures.join('\n\n'), ['OK']).then(() => {
     if (failures.length === shown) failures.length = 0;
   });
@@ -1040,7 +1041,7 @@ async function restoreSession() {
   S.diagrams = DIAGRAM_THEMES.includes(s.diagrams) ? s.diagrams : 'flat';
   env.hand = S.diagrams === 'hand'; // before the tabs below build their diagrams
   if (Number.isFinite(s.sideWidth)) S.sideWidth = s.sideWidth;
-  const { tabs, active, unread, refused } = await restoreTabs(
+  const { tabs, active, unread, lost, refused } = await restoreTabs(
     s,
     (path) => call('read_file', { path }),
     (rid) => call('recovery_read', { rid }),
@@ -1060,6 +1061,7 @@ async function restoreSession() {
     env.docDir = t.path ? dirName(t.path) : '';
     view.setState(t.state);
   }
+  for (const message of lost) report(message);
   for (const x of refused) openFailed(x.path, x.error);
 }
 
