@@ -4,7 +4,7 @@ import { EditorState, Text } from '@codemirror/state';
 import {
   IMG_RE, MD_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
   restoreTabs, sessionData, tabIsDirty, tabScrollStep,
-  closeFromStrip, tabCloser, tabMouseDown, inTurn, tabSettler, openDoc,
+  closeFromStrip, tabCloser, tabMouseDown, inTurn, tabSettler, openDoc, diskAction, unsaved,
 } from '../src/logic.js';
 
 test('path helpers', () => {
@@ -383,4 +383,73 @@ test("a save still queued when Don't save closes the tab writes nothing", async 
   await done;
   await c.tick();
   assert.deepEqual([c.tabs, c.writes, c.tab.disk, c.asked], [[], [], 'one', ['one two']]);
+});
+
+test('what a changed file means for its tab', () => {
+  const act = (disk, doc, saved, { flag = null, sameTime = false } = {}) => diskAction({ flag, sameTime, disk, doc, saved });
+  assert.equal(act('new', 'base', 'base'), 'reload');
+  assert.equal(act('new', 'mine', 'base'), 'changed');
+  assert.equal(act('mine', 'mine', 'base'), 'same');
+  // Touched without a change: the edits can still be saved over it.
+  assert.equal(act('base', 'mine', 'base'), 'rebase');
+  // A conflict stays one even though the restored tab's saved text is the new file text.
+  assert.equal(act('theirs', 'mine', 'theirs', { flag: 'changed' }), 'changed');
+  // A deleted file that is back as it was, or replaced by another.
+  assert.equal(act('base', 'mine', 'base', { flag: 'deleted' }), 'rebase');
+  assert.equal(act('base', 'mine', '', { flag: 'deleted', sameTime: true }), 'rebase');
+  assert.equal(act('other', 'mine', '', { flag: 'deleted' }), 'changed');
+  assert.equal(act('', 'mine', '', { flag: 'deleted' }), 'changed');
+  // Without edits too: the tab's text may be the only copy of the deleted file.
+  assert.equal(act('other', 'base', 'base', { flag: 'deleted' }), 'changed');
+});
+
+test('a deleted file leaves its tab unsaved, so closing it asks', async () => {
+  const tab = openTab('a', 'C:\\a.md', 'only copy');
+  assert.equal(unsaved(tab, tab.state.doc), false);
+  tab.disk = 'deleted';
+  assert.equal(unsaved(tab, tab.state.doc), true);
+  for (const [answer, closed] of [[-1, false], [2, false], [1, true]]) {
+    const saves = [];
+    const settle = tabSettler({
+      save: Object.assign(async (...a) => saves.push(a), { idle: () => {} }),
+      isDirty: (t) => unsaved(t, t.state.doc),
+      autosaves: (t) => !t.disk,
+      ask: async () => answer,
+    });
+    assert.equal(await settle(tab), closed);
+    assert.equal(saves.length, 0);
+  }
+});
+
+test('saving on close is told what the question was about', async () => {
+  const tab = { disk: 'deleted', dirty: true };
+  const seen = [];
+  const save = async (t, o) => {
+    seen.push(o.seen);
+    t.dirty = false;
+    return true;
+  };
+  save.idle = () => {};
+  const settle = tabSettler({ save, isDirty: (t) => t.dirty, autosaves: () => false, ask: async () => 0 });
+  assert.equal(await settle(tab), true);
+  assert.deepEqual(seen, ['deleted']);
+});
+
+test('a deleted file keeps its name, text and line endings across relaunches', async () => {
+  const tabs = [openTab('a', 'C:\\a.md', 'only\ncopy', { eol: '\r\n' })];
+  tabs[0].disk = 'deleted';
+  const session = JSON.parse(JSON.stringify(sessionData(tabs, tabs[0], {})));
+  assert.equal(session.tabs[0].dirty, true);
+  const { tabs: [out] } = await restoreTabs(
+    session,
+    async () => ({ ok: false, missing: true, error: 'not found' }),
+    async () => ({ ok: true, text: 'only\ncopy' }),
+  );
+  assert.deepEqual([out.path, out.text, out.eol, out.mtime, out.deleted], ['C:\\a.md', 'only\ncopy', '\r\n', 5, true]);
+});
+
+test('unsaved text over a file recreated while closed stays in conflict', async () => {
+  const tabs = [openTab('a', 'C:\\a.md', 'mine', { saved: '', mtime: 0 })];
+  const [out] = (await relaunch(tabs, tabs[0], { 'C:\\a.md': { text: 'theirs', mtime: 9 } }, { a: 'mine' })).tabs;
+  assert.equal(out.conflict, true);
 });

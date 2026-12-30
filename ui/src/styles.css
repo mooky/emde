@@ -3,14 +3,14 @@
   --bg: #ffffff; --fg: #1f2328; --muted: #6b7077; --faint: #6f747b; --border: #dcdcdf; --accent: #0969da;
   --code-bg: rgba(0,0,23,.0431); --sel: #b6d6fd; --side-bg: #f4f4f5; --hover: #e9e9eb; --on: #e2e2e5; --line: #e6e6e8; --card: #ffffff; --thumb: #d2d2d6;
   --tok-kw: #cf222e; --tok-str: #0a3069; --tok-num: #0550ae; --tok-com: #6e7781; --tok-fn: #8250df; --tok-type: #953800;
-  --ink: #111111;
+  --ink: #111111; --warn: #9a6700;
   --ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --mono: "Cascadia Mono", Consolas, "Courier New", monospace;
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --ink: #e8e8e8;
+    --ink: #e8e8e8; --warn: #d29922;
     --bg: #171717; --fg: #dcdcdc; --muted: #9a9a9a; --faint: #8c8c8c; --border: #3a3a3c; --accent: #58a6ff;
     --code-bg: rgba(243,243,255,.05); --sel: #264f78; --side-bg: #222223; --hover: #2d2d2f; --on: #353537; --line: #2f2f31; --card: #242425; --thumb: #454548;
     --tok-kw: #ff7b72; --tok-str: #a5d6ff; --tok-num: #79c0ff; --tok-com: #8b949e; --tok-fn: #d2a8ff; --tok-type: #ffa657;
@@ -94,12 +94,16 @@ body.nosidebar #sidebar { display: none; }
 .tab:hover .x, .tab.on .x, .tab.dirty .x { visibility: visible; }
 .tab .x:hover { background: var(--bg); }
 .tab.dirty .x { color: var(--accent); }
+.warn { color: var(--warn); font-weight: 700; }
+.tab .warn { flex: none; }
+.tab.deleted .t { text-decoration: line-through; }
 #editor { flex: 1; min-height: 0; }
 #status { flex: none; display: flex; align-items: center; gap: 14px; height: 26px; padding: 0 12px; font-size: 11px; color: var(--faint); user-select: none; }
 #st-right { display: flex; gap: 8px; }
 #st-right .btn { padding: 0 3px; border-radius: 4px; }
 #st-right .btn { margin: 0; color: var(--faint); }
 #st-right .btn:hover { color: var(--fg); }
+#st-right .btn.warn { color: var(--warn); }
 #st-path { margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #st-right { white-space: nowrap; }
 #theme-btn { flex: none; display: flex; padding: 2px 3px; margin-right: -6px; border: none; background: transparent; color: var(--faint); }
