@@ -104,6 +104,7 @@ test('a chosen treemap fill is drawn solid, so the text color picked for it read
   });
   const label = element('label', {});
   const chosen = Object.assign(element('chosen', { fill: '#000080', strokeWidth: '4px' }), { parentNode: { querySelectorAll: () => [label] } });
+  chosen.classList = { contains: (c) => c === "treemapLeaf" };
   const plain = element('plain', {});
   const svg = { getAttribute: () => 'treemap', querySelectorAll: (s) => (s === 'rect.treemapSection, rect.treemapLeaf' ? [chosen, plain] : []) };
   flat(svg, false);

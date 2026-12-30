@@ -156,9 +156,10 @@ const TYPES = {
       // A classDef stroke and its width stay.
       if (colorless(e.style.stroke)) force(e, { stroke: ink });
       force(e, { ...(!e.style.strokeWidth && { 'stroke-width': '1' }), 'stroke-opacity': '1' });
-      // merman draws sections see-through, which would turn a chosen dark fill pale under its label.
-      if (e.style.fill && !colorless(e.style.fill)) force(e, { 'fill-opacity': '1' });
-      const color = e.style.fill && !colorless(e.style.fill) && textOn(e.style.fill, dark);
+      const chosen = e.style.fill && rgba(e.style.fill);
+      const leaf = e.classList?.contains("treemapLeaf");
+      if (chosen && leaf) force(e, { "fill-opacity": "1" });
+      const color = chosen && textOn(leaf ? e.style.fill : `rgba(${chosen[0]}, ${chosen[1]}, ${chosen[2]}, 0.6)`, dark);
       if (color) for (const t of e.parentNode.querySelectorAll(':scope > text')) force(t, { fill: color });
     });
   },
