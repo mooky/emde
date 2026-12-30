@@ -61,6 +61,33 @@ fn message_box(title: &str, text: &str) {
     unsafe { MessageBoxW(std::ptr::null_mut(), w(text).as_ptr(), w(title).as_ptr(), MB_OK | MB_ICONERROR) };
 }
 
+/// Drops the `\\?\` form that `canonicalize` returns, where an ordinary path says the same.
+fn plain_path(path: &str) -> String {
+    if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{share}");
+    }
+    match path.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_string(),
+        _ => path.to_string(),
+    }
+}
+
+/// A command-line argument as a full path, worked out from the text alone. A mapped drive keeps
+/// its letter: resolving it on disk would give the share's path instead.
+fn full_path(arg: &str) -> Option<String> {
+    Some(plain_path(&std::path::absolute(arg).ok()?.to_string_lossy()))
+}
+
+/// The path to open for a command-line argument, or None if nothing is there.
+fn startup_path(arg: &str) -> Option<String> {
+    let path = full_path(arg)?;
+    // Saving replaces the file at the path, so follow a link here to leave the link in place.
+    if std::fs::symlink_metadata(&path).ok()?.is_symlink() {
+        return Some(plain_path(&std::fs::canonicalize(&path).ok()?.to_string_lossy()));
+    }
+    Some(path)
+}
+
 /// The embedded icon at the size Windows wants for `metric` (SM_CXSMICON or SM_CXICON).
 fn app_icon(metric: i32) -> Option<Icon> {
     let px = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(metric) } as u32;
@@ -79,8 +106,7 @@ fn main() {
     let paths: Vec<String> = args
         .iter()
         .filter(|a| !a.starts_with("--"))
-        .filter_map(|a| std::fs::canonicalize(a).ok())
-        .map(|p| p.to_string_lossy().trim_start_matches(r"\\?\").to_string())
+        .filter_map(|a| startup_path(a))
         .collect();
 
     // Single instance: forward paths to the running window and exit.
@@ -284,4 +310,65 @@ fn main() {
 
 fn send_maximized(webview: &wry::WebView, on: bool) {
     let _ = webview.evaluate_script(&format!("window.__host.recv({{type:'maximized',on:{on}}})"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn share_paths_keep_their_unc_form() {
+        for (arg, path) in [
+            (r"\\host.invalid\share\a.md", r"\\host.invalid\share\a.md"),
+            ("//host.invalid/share/docs/a.md", r"\\host.invalid\share\docs\a.md"),
+            (r"\\host.invalid\share\docs\..\a b.md", r"\\host.invalid\share\a b.md"),
+            (r"\\?\UNC\host.invalid\share\a.md", r"\\host.invalid\share\a.md"),
+        ] {
+            assert_eq!(full_path(arg).as_deref(), Some(path), "{arg}");
+        }
+    }
+
+    #[test]
+    fn drive_paths_keep_their_letter() {
+        for (arg, path) in [
+            (r"Q:\docs\a.md", r"Q:\docs\a.md"),
+            ("Q:/docs/a.md", r"Q:\docs\a.md"),
+            (r"\\?\Q:\docs\a.md", r"Q:\docs\a.md"),
+        ] {
+            assert_eq!(full_path(arg).as_deref(), Some(path), "{arg}");
+        }
+    }
+
+    #[test]
+    fn other_verbatim_paths_are_left_alone() {
+        assert_eq!(plain_path(r"\\?\Volume{0}\a.md"), r"\\?\Volume{0}\a.md");
+    }
+
+    #[test]
+    fn startup_paths_are_full_paths_of_files_that_exist() {
+        let dir = testutil::TempDir::new();
+        let file = dir.path().join("a.md");
+        std::fs::write(&file, "x").unwrap();
+        let file = file.to_str().unwrap();
+        assert_eq!(startup_path(file).as_deref(), Some(file));
+        assert_eq!(startup_path(&format!("{file}.missing")), None);
+        assert_eq!(startup_path(""), None);
+        // Tests run in the package folder.
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        assert_eq!(startup_path("Cargo.toml").as_deref(), manifest.to_str());
+    }
+
+    #[test]
+    fn startup_paths_follow_a_linked_file() {
+        let dir = testutil::TempDir::new();
+        let (target, link) = (dir.path().join("target.md"), dir.path().join("link.md"));
+        std::fs::write(&target, "x").unwrap();
+        // Creating a link needs Developer Mode or elevation.
+        if std::os::windows::fs::symlink_file(&target, &link).is_err() {
+            return;
+        }
+        let found = startup_path(link.to_str().unwrap()).unwrap();
+        assert!(found.ends_with(r"\target.md"), "{found}");
+    }
 }
