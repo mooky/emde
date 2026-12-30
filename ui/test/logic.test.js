@@ -399,6 +399,8 @@ test('what a changed file means for its tab', () => {
   assert.equal(act('base', 'mine', '', { flag: 'deleted', sameTime: true }), 'rebase');
   assert.equal(act('other', 'mine', '', { flag: 'deleted' }), 'changed');
   assert.equal(act('', 'mine', '', { flag: 'deleted' }), 'changed');
+  // Without edits too: the tab's text may be the only copy of the deleted file.
+  assert.equal(act('other', 'base', 'base', { flag: 'deleted' }), 'changed');
 });
 
 test('a deleted file leaves its tab unsaved, so closing it asks', async () => {

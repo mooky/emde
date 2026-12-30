@@ -155,12 +155,12 @@ export const unsaved = (t, doc) => t.disk === 'deleted' || tabIsDirty(t.path, do
 //   'same'    the file holds the tab's text: nothing is unsaved
 //   'rebase'  the file is the one the tab started from: edits stay unsaved and can be saved
 //   'reload'  there are no edits, so take the file's text
-//   'changed' both sides changed: the user has to choose
+//   'changed' the user has to choose: both sides changed, or another file took a deleted one's name
 export function diskAction({ flag, sameTime, disk, doc, saved }) {
   if (disk === doc) return 'same';
   // An empty `saved` may only mean that the file was missing when the session was restored.
   if (sameTime || (flag !== 'changed' && saved !== '' && disk === saved)) return 'rebase';
-  return doc === saved ? 'reload' : 'changed';
+  return doc === saved && flag !== 'deleted' ? 'reload' : 'changed';
 }
 
 // The session as saved to disk. Each tab's `state` must be current; unsaved text goes to recovery files.

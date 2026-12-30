@@ -490,12 +490,18 @@ async function syncDisk(t) {
     if (r.missing) return setDisk(t, 'deleted');
     // No longer text emde can read: say so once.
     if (r.refused && t.disk !== 'changed') openFailed(path, r.error);
+    // The tab still holds the only copy of the deleted file's text.
+    if (t.disk === 'deleted') t.savedDoc = makeState('').doc;
     return setDisk(t, 'changed');
   }
   const disk = r.text.replace(/\r\n?/g, '\n');
   const action = diskAction({ flag: t.disk, sameTime: r.mtime === t.mtime, disk, doc: docOf(t).toString(), saved: t.savedDoc.toString() });
   if (action === 'reload') return applyDisk(t, r);
-  if (action === 'changed') return setDisk(t, 'changed');
+  if (action === 'changed') {
+    // The new file is what the tab's text now differs from, so that text stays unsaved.
+    if (t.disk === 'deleted') t.savedDoc = makeState(disk).doc;
+    return setDisk(t, 'changed');
+  }
   t.savedDoc = action === 'same' ? docOf(t) : makeState(disk).doc;
   t.mtime = r.mtime;
   t.bom = r.bom;
