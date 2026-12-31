@@ -1,5 +1,5 @@
 //! IPC command handling between the editor surface (JS) and native code.
-use crate::{store, Proxy, UserEvent, WindowAction};
+use crate::{fileops, store, Proxy, UserEvent, WindowAction};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::path::{Path, PathBuf};
@@ -14,6 +14,8 @@ pub struct Host {
     startup: Arc<Mutex<Vec<String>>>,
     /// The documents read or saved in this run. Images are only pasted beside one of these.
     documents: Arc<Mutex<HashSet<String>>>,
+    /// The folder the sidebar shows. File actions work only inside it.
+    folder: Arc<Mutex<String>>,
 }
 
 fn mtime_ms(p: &std::path::Path) -> f64 {
@@ -44,7 +46,7 @@ fn percent_decode(s: &str) -> String {
 }
 
 /// DOS device names are devices in any folder, whatever extension follows.
-fn is_device_name(component: &str) -> bool {
+pub(crate) fn is_device_name(component: &str) -> bool {
     let stem = component.split('.').next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
     match stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT")) {
         Some(n) => n.chars().count() == 1 && "0123456789¹²³".contains(n),
@@ -54,7 +56,7 @@ fn is_device_name(component: &str) -> bool {
 
 /// Whether `path` names a file under a drive letter. A test of the text alone, so that a refused
 /// path never reaches the filesystem.
-fn is_drive_path(path: &str) -> bool {
+pub(crate) fn is_drive_path(path: &str) -> bool {
     matches!(path.as_bytes(), [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic())
         && path[3..].split(['\\', '/']).all(|c| !c.contains(':') && !is_device_name(c))
 }
@@ -131,7 +133,7 @@ fn link_destination(target: &str, root: &str, dir: &[String]) -> Option<(String,
 /// anything else, without following it.
 ///
 /// The drive named in `path` may be a mapped one; a link may only lead to it or to a local disk.
-fn real_path(
+pub(crate) fn real_path(
     path: &str,
     device: impl Fn(char) -> Option<String>,
     link: impl Fn(&Path) -> std::io::Result<Option<PathBuf>>,
@@ -171,7 +173,7 @@ fn real_path(
 }
 
 /// What a drive letter stands for in the object namespace. Asking does not touch the drive.
-fn drive_device(letter: char) -> Option<String> {
+pub(crate) fn drive_device(letter: char) -> Option<String> {
     let name: Vec<u16> = format!("{letter}:\0").encode_utf16().collect();
     let mut buf = [0u16; 1024];
     let n = unsafe { QueryDosDeviceW(name.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
@@ -180,7 +182,7 @@ fn drive_device(letter: char) -> Option<String> {
 }
 
 /// The target of the symbolic link or junction at `path`, without following it.
-fn link_target(path: &Path) -> std::io::Result<Option<PathBuf>> {
+pub(crate) fn link_target(path: &Path) -> std::io::Result<Option<PathBuf>> {
     if !std::fs::symlink_metadata(path)?.file_type().is_symlink() {
         return Ok(None);
     }
@@ -250,12 +252,12 @@ fn save_image(documents: &HashSet<String>, doc: &str, data: &str) -> Value {
     }
 }
 
-fn is_md_like(name: &str) -> bool {
+pub(crate) fn is_md_like(name: &str) -> bool {
     let l = name.to_ascii_lowercase();
     [".md", ".markdown", ".mdown", ".mkd", ".txt"].iter().any(|e| l.ends_with(e))
 }
 
-const SKIP_DIRS: [&str; 2] = ["node_modules", "target"];
+pub(crate) const SKIP_DIRS: [&str; 2] = ["node_modules", "target"];
 
 /// Markdown files under `root` with modification times, for the Articles view. Quick open also wants
 /// text files, and Markdown files past the view's limit: those are marked `plain` and left unread.
@@ -905,7 +907,7 @@ fn render_mermaid(src: &str, dark: bool, hand: bool) -> Result<Diagram, String> 
 
 impl Host {
     pub fn new(proxy: Proxy, startup: Arc<Mutex<Vec<String>>>) -> Self {
-        Host { proxy, startup, documents: Default::default() }
+        Host { proxy, startup, documents: Default::default(), folder: Default::default() }
     }
 
     fn reply(&self, id: &Value, result: Value) {
@@ -921,6 +923,23 @@ impl Host {
         result
     }
 
+    /// The sidebar's file actions.
+    fn file_action(&self, cmd: &str, msg: &Value) -> Value {
+        let s = |k: &str| msg[k].as_str().unwrap_or("");
+        let root = self.folder.lock().unwrap().clone();
+        let path = s("path");
+        let done = match cmd {
+            "fs_new" => fileops::create(&root, s("dir"), s("name"), msg["folder"] == true).map(Some),
+            "fs_rename" => fileops::rename(&root, path, s("name")).map(Some),
+            "fs_delete" => fileops::delete(&root, path).map(|()| None),
+            _ => fileops::reveal(&root, path).map(|()| None),
+        };
+        match done {
+            Ok(path) => json!({ "ok": true, "path": path }),
+            Err(error) => json!({ "ok": false, "error": error }),
+        }
+    }
+
     pub fn handle(&self, body: &str) {
         let Ok(msg) = serde_json::from_str::<Value>(body) else { return };
         // Also on the calling thread, so the newest button position wins.
@@ -932,6 +951,10 @@ impl Host {
         let cmd = msg["cmd"].as_str().unwrap_or("").to_string();
         if save_state(&store::data_dir(), &cmd, &msg) {
             return;
+        }
+        // Here rather than on the thread below, so that a file action sent next already sees it.
+        if cmd == "watch_folder" {
+            *self.folder.lock().unwrap() = msg["path"].as_str().unwrap_or("").to_string();
         }
         // Each other command runs on its own thread so slow I/O or dialogs never block the UI loop.
         std::thread::spawn(move || {
@@ -987,6 +1010,7 @@ impl Host {
                     let documents = this.documents.lock().unwrap().clone();
                     save_image(&documents, &s("doc"), msg["data"].as_str().unwrap_or(""))
                 }
+                "fs_new" | "fs_rename" | "fs_delete" | "fs_reveal" => this.file_action(&cmd, &msg),
                 "stat" => stat(&s("path")),
                 "gone" => json!(is_gone(&s("path"))),
                 "new_file" => json!({ "error": new_file_error(&s("path")) }),

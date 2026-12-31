@@ -61,6 +61,11 @@
     <button type="button" role="menuitemradio" tabindex="-1" data-diagrams="flat">Flat</button><button type="button" role="menuitemradio" tabindex="-1" data-diagrams="hand">Hand drawn</button>
   </div>
 </div>
+<div id="file-menu" popover role="menu" aria-label="File actions">
+  <button type="button" role="menuitem" tabindex="-1" data-act="new-file">New file</button><button type="button" role="menuitem" tabindex="-1" data-act="new-folder">New folder</button>
+  <button type="button" role="menuitem" tabindex="-1" data-act="rename" data-own>Rename<kbd>F2</kbd></button><button type="button" role="menuitem" tabindex="-1" data-act="delete" data-own>Delete<kbd>Del</kbd></button>
+  <button type="button" role="menuitem" tabindex="-1" data-act="reveal">Show in Explorer</button>
+</div>
 <div id="quick" role="dialog" aria-modal="true" aria-label="Quick open" hidden>
   <div class="box">
     <input id="quick-input" type="text" role="combobox" aria-expanded="true" aria-controls="quick-list" aria-autocomplete="list" aria-label="Filter files and folders" placeholder="Open a file or folder" autocomplete="off" spellcheck="false">

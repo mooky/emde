@@ -6,6 +6,16 @@ export const baseName = (p) => p.split(/[\\/]/).pop();
 export const dirName = (p) => p.replace(/[\\/][^\\/]*$/, '');
 export const normPath = (p) => p.replace(/\//g, '\\').toLowerCase();
 
+// `path` after `from`, or a folder above it, was renamed to `to`; null if it is not `from` or inside it.
+// Windows paths: neither case nor the kind of separator tells two apart.
+export function movedPath(path, from, to) {
+  const names = (p) => p.split(/[\\/]/).filter(Boolean);
+  const p = names(path);
+  const f = names(from);
+  if (p.length < f.length || f.some((x, i) => x.toLowerCase() !== p[i].toLowerCase())) return null;
+  return [to, ...p.slice(f.length)].join('\\');
+}
+
 /* Articles view title: "my-notes.md" -> "My Notes". Display only. */
 export function articleTitle(path) {
   if (!path) return 'Untitled';
@@ -144,6 +154,20 @@ export function inTurn(run) {
   };
   turn.idle = (t) => last.get(t);
   return turn;
+}
+
+// Runs `job` while none of the `tabs` is saving or being checked against the disk, and keeps those waiting
+// until it is done, so that no save can write to a path while it is being renamed or deleted. `turn` is an
+// `inTurn` whose jobs are functions.
+export async function holdTurns(turn, tabs, job) {
+  let release;
+  const done = new Promise((resolve) => (release = resolve));
+  await Promise.all(tabs.map((t) => new Promise((entered) => turn(t, () => (entered(), done)))));
+  try {
+    return await job();
+  } finally {
+    release();
+  }
 }
 
 // What an open dialog makes inert, so that nothing there can take keyboard focus and typing cannot reach
