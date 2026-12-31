@@ -22,7 +22,7 @@ export const modeComp = new Compartment();
 export const prefs = { spellcheck: true };
 
 const L = (name, alias, load) => LanguageDescription.of({ name, alias, load: async () => load() });
-const codeLanguages = [
+export const codeLanguages = [
   L('javascript', ['js', 'jsx', 'mjs', 'cjs'], () => javascript({ jsx: true })),
   L('typescript', ['ts', 'tsx'], () => javascript({ jsx: true, typescript: true })),
   L('json', ['jsonc', 'json5'], () => json()),

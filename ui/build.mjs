@@ -1,5 +1,5 @@
 import { build, context } from 'esbuild';
-import { copyFileSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -16,6 +16,11 @@ mkdirSync(join(dist, 'fonts'), { recursive: true });
 for (const font of readdirSync(join(katex, 'fonts'))) {
   if (font.endsWith('.woff2')) copyFileSync(join(katex, 'fonts', font), join(dist, 'fonts', font));
 }
+// The math stylesheet by itself, which the app puts into an exported document with its fonts.
+writeFileSync(
+  join(dist, 'katex.css'),
+  readFileSync(join(katex, 'katex.min.css'), 'utf8').replace(/,url\([^)]*\.(woff|ttf)\) format\("[a-z]+"\)/g, ''),
+);
 const mathCss = {
   name: 'math-css',
   setup(b) {

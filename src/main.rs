@@ -29,6 +29,8 @@ pub enum UserEvent {
     Eval(String),
     OpenPaths(Vec<String>),
     SetTitle(String),
+    /// Print the page to a PDF at this path, and report how it went.
+    PrintPdf(PathBuf, std::sync::mpsc::Sender<Result<(), String>>),
     /// "light", "dark", or anything else to follow Windows.
     SetTheme(String),
     Show,
@@ -293,6 +295,7 @@ fn main() {
                     let _ = webview.evaluate_script(&js);
                 }
                 UserEvent::SetTitle(t) => window.set_title(&t),
+                UserEvent::PrintPdf(path, done) => print_pdf(&webview, &path, done),
                 UserEvent::SetTheme(t) => {
                     // The window theme colors the frame and system menus; the webview's drives prefers-color-scheme.
                     let (frame, page) = match t.as_str() {
@@ -367,6 +370,28 @@ fn main() {
             });
         }
     });
+}
+
+/// Prints the page, as its print style sheet has it, into a PDF at `path`. No dialog and no printer.
+fn print_pdf(webview: &wry::WebView, path: &Path, done: std::sync::mpsc::Sender<Result<(), String>>) {
+    use webview2_com::{Microsoft::Web::WebView2::Win32::ICoreWebView2_7, PrintToPdfCompletedHandler};
+    use windows_core::{Interface, HSTRING};
+    let finished = done.clone();
+    let handler = PrintToPdfCompletedHandler::create(Box::new(move |error, ok| {
+        let result = match error {
+            Ok(()) if ok => Ok(()),
+            Ok(()) => Err("the PDF could not be written".to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        let _ = finished.send(result);
+        Ok(())
+    }));
+    let started = webview.webview().cast::<ICoreWebView2_7>().and_then(|w| unsafe {
+        w.PrintToPdf(&HSTRING::from(path.as_os_str()), None, &handler)
+    });
+    if let Err(e) = started {
+        let _ = done.send(Err(e.to_string()));
+    }
 }
 
 fn send_maximized(webview: &wry::WebView, on: bool) {

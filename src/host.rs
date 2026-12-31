@@ -200,6 +200,99 @@ pub fn serve_local_image(enc: &str) -> Option<(&'static str, Vec<u8>)> {
     Some((mime, data))
 }
 
+/// An image of the document as a `data:` URL, for export and printing: the same files as
+/// `serve_local_image` reads, up to `max` bytes.
+fn export_image(enc: &str, max: usize) -> Value {
+    let read = || -> Option<String> {
+        use std::io::Read;
+        let (path, mime) = image_request(enc)?;
+        let full = std::path::absolute(path).ok()?;
+        let file = std::fs::File::open(real_path(full.to_str()?, drive_device, link_target)?).ok()?;
+        let mut data = vec![];
+        file.take(max as u64 + 1).read_to_end(&mut data).ok()?;
+        (data.len() <= max).then(|| format!("data:{mime};base64,{}", base64(&data)))
+    };
+    match read() {
+        Some(url) => json!({ "ok": true, "url": url }),
+        None => json!({ "ok": false }),
+    }
+}
+
+/// The math stylesheet with its fonts inside it, so that an exported document loads nothing.
+fn math_css() -> String {
+    crate::MATH_FONTS.iter().fold(include_str!("../ui/dist/katex.css").to_string(), |css, (name, font)| {
+        css.replace(&format!("url(fonts/KaTeX_{name}.woff2)"), &format!("url(data:font/woff2;base64,{})", base64(font)))
+    })
+}
+
+/// The largest document that can be exported as HTML.
+const MAX_EXPORT: usize = 192 << 20;
+
+/// The folder the export dialog starts in and the name it suggests, for the document at `doc`.
+fn export_suggestion(documents: &HashSet<String>, doc: &str, ext: &str) -> (Option<PathBuf>, String) {
+    let path = Path::new(doc);
+    let known = documents.contains(doc);
+    let stem = path.file_stem().filter(|_| known).map(|s| s.to_string_lossy().into_owned());
+    let name = format!("{}.{ext}", stem.as_deref().unwrap_or("document"));
+    (path.parent().filter(|_| known).map(Path::to_path_buf), name)
+}
+
+/// The path the user picks for an export. The page never supplies it, and the dialog asks before
+/// anything is replaced.
+fn export_dialog(documents: &HashSet<String>, doc: &str, label: &str, ext: &str) -> Option<PathBuf> {
+    let (dir, name) = export_suggestion(documents, doc, ext);
+    let mut d = rfd::FileDialog::new().add_filter(label, &[ext]).set_file_name(name);
+    if let Some(dir) = dir {
+        d = d.set_directory(dir);
+    }
+    d.save_file()
+}
+
+/// Not renamed here: the dialog has only asked about replacing the name it showed.
+fn has_extension(path: &Path, ext: &str) -> Result<(), String> {
+    let ok = path.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext));
+    ok.then_some(()).ok_or_else(|| format!("the file name has to end in .{ext}"))
+}
+
+/// Saves the exported document `html` where the user says.
+fn save_html(html: &str, choose: impl FnOnce() -> Option<PathBuf>) -> Value {
+    let save = || -> Result<bool, String> {
+        if html.len() > MAX_EXPORT {
+            return Err(format!("the document is larger than {} MB", MAX_EXPORT >> 20));
+        }
+        if !html.starts_with("<!doctype html>") {
+            return Err("that is not an exported document".into());
+        }
+        let Some(path) = choose() else { return Ok(false) };
+        has_extension(&path, "html")?;
+        store::write_atomic(&path, html.as_bytes()).map_err(|e| e.to_string())?;
+        Ok(true)
+    };
+    saved_reply(save())
+}
+
+fn saved_reply(result: Result<bool, String>) -> Value {
+    match result {
+        Ok(saved) => json!({ "ok": true, "saved": saved }),
+        Err(error) => json!({ "ok": false, "error": error }),
+    }
+}
+
+/// Saves a PDF where the user says. `print` writes what the page would print to the path it is given.
+/// That is beside the chosen file at first, so that a failure leaves an existing file as it was.
+fn save_pdf(choose: impl FnOnce() -> Option<PathBuf>, print: impl FnOnce(&Path) -> Result<(), String>) -> Value {
+    let save = || -> Result<bool, String> {
+        let Some(path) = choose() else { return Ok(false) };
+        has_extension(&path, "pdf")?;
+        let tmp = path.with_extension("pdf.emde-tmp");
+        print(&tmp)
+            .and_then(|()| std::fs::rename(&tmp, &path).map_err(|e| e.to_string()))
+            .inspect_err(|_| drop(std::fs::remove_file(&tmp)))?;
+        Ok(true)
+    };
+    saved_reply(save())
+}
+
 /// The folder an image pasted into the document at `doc` is saved in, and what its link starts with:
 /// `assets` beside the document if there is such a folder, else the document's own folder. Links are
 /// resolved as for loading images, and `assets` must not lead out of the document's folder.
@@ -1091,6 +1184,24 @@ impl Host {
                         d.save_file()
                     })
                 }
+                "export_image" => export_image(&s("path"), store::MAX_IMAGE),
+                "math_css" => json!(math_css()),
+                "export_html" => {
+                    let documents = this.documents.lock().unwrap().clone();
+                    save_html(msg["html"].as_str().unwrap_or(""), || export_dialog(&documents, &s("doc"), "Web page", "html"))
+                }
+                "export_pdf" => {
+                    let documents = this.documents.lock().unwrap().clone();
+                    save_pdf(
+                        || export_dialog(&documents, &s("doc"), "PDF document", "pdf"),
+                        // WebView2 prints on the window's thread; wait here for it to finish.
+                        |path| {
+                            let (done, result) = std::sync::mpsc::channel();
+                            let _ = this.proxy.send_event(UserEvent::PrintPdf(path.to_path_buf(), done));
+                            result.recv().map_err(|_| "the window closed".to_string())?
+                        },
+                    )
+                }
                 "read_file" => this.remember(s("path"), read_file(&s("path"))),
                 "write_file" => {
                     let bom = msg["bom"].as_bool().unwrap_or(false);
@@ -1149,6 +1260,68 @@ mod tests {
 
     fn s(p: &std::path::Path) -> &str {
         p.to_str().unwrap()
+    }
+
+    #[test]
+    fn an_exported_image_passes_the_same_checks_as_a_shown_one() {
+        let dir = TempDir::new();
+        let file = dir.file("a.png", "12345");
+        assert_eq!(export_image(s(&file), 5)["url"], "data:image/png;base64,MTIzNDU=");
+        assert_eq!(export_image(s(&file), 4)["ok"], false, "over the size limit");
+        let other = dir.file("a.txt", "x");
+        for refused in [s(&other), r"\\server\share\a.png", "a.png", r"C:\x\a.png:stream", "http://e.example/a.png"] {
+            assert_eq!(export_image(refused, 100), json!({ "ok": false }), "{refused}");
+        }
+    }
+
+    #[test]
+    fn the_math_styles_carry_their_fonts() {
+        let css = math_css();
+        assert!(css.contains("url(data:font/woff2;base64,"));
+        assert_eq!(css.matches("url(").count(), css.matches("url(data:").count());
+    }
+
+    #[test]
+    fn an_export_suggests_a_name_beside_a_known_document() {
+        let documents = HashSet::from([r"C:\docs\a.md".to_string()]);
+        let (folder, name) = export_suggestion(&documents, r"C:\docs\a.md", "pdf");
+        assert_eq!((folder.as_deref(), name.as_str()), (Some(Path::new(r"C:\docs")), "a.pdf"));
+        assert_eq!(export_suggestion(&documents, r"C:\other\b.md", "html"), (None, "document.html".to_string()));
+    }
+
+    #[test]
+    fn html_is_saved_only_where_the_dialog_says_and_under_its_own_extension() {
+        let dir = TempDir::new();
+        let page = "<!doctype html><p>x</p>";
+        let out = dir.path().join("a.html");
+        assert_eq!(save_html(page, || Some(out.clone())), json!({ "ok": true, "saved": true }));
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), page);
+        assert_eq!(save_html(page, || None), json!({ "ok": true, "saved": false }));
+        let md = dir.file("a.md", "keep");
+        assert_eq!(save_html(page, || Some(md.clone()))["ok"], false);
+        assert_eq!(std::fs::read_to_string(&md).unwrap(), "keep");
+        assert_eq!(save_html("<p>", || panic!("no dialog for something else"))["ok"], false);
+    }
+
+    #[test]
+    fn a_failed_pdf_leaves_the_old_file() {
+        let dir = TempDir::new();
+        let out = dir.file("a.pdf", "old");
+        let failed = save_pdf(
+            || Some(out.clone()),
+            |tmp| {
+                std::fs::write(tmp, "half").unwrap();
+                Err("no".into())
+            },
+        );
+        assert_eq!(failed, json!({ "ok": false, "error": "no" }));
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "old");
+        assert_eq!(dir.names(), ["a.pdf"]);
+        let done = save_pdf(|| Some(out.clone()), |tmp| std::fs::write(tmp, "new").map_err(|e| e.to_string()));
+        assert_eq!(done, json!({ "ok": true, "saved": true }));
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "new");
+        assert_eq!(dir.names(), ["a.pdf"]);
+        assert_eq!(save_pdf(|| None, |_| panic!("nothing chosen"))["saved"], false);
     }
 
     /// No waiting or joining: each file must be there as soon as the call returns.

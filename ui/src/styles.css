@@ -266,6 +266,10 @@ body.nosidebar #sidebar { display: none; }
 .cm-mmd-tools button:hover { background: var(--hover); }
 /* Where a diagram is drawn to be copied or saved: out of sight, and free of the editor's zoom and width. */
 .cm-mmd.cm-mmd-export { position: fixed; left: -100000px; top: 0; width: 2000px; font: 16px/1.65 var(--ui); }
+/* Drawn for export and printing: light whatever the app's theme. */
+.cm-mmd.cm-mmd-light { --ink: #111111; --bg: #ffffff; --fg: #1f2328; color: var(--fg); color-scheme: light; }
+.cm-mmd.cm-mmd-light:not(.themed) { background-color: #fff; }
+.cm-mmd.cm-mmd-light svg.sketch .sk-hatch { opacity: 1; }
 .cm-mmd-wait, .cm-mmd-err { color: var(--muted); font-size: 13px; padding: 10px; }
 .cm-mmd.err { background: var(--code-bg); border-radius: 6px; justify-content: flex-start; }
 .cm-mmd-err { color: #cf222e; white-space: pre-wrap; font-family: var(--mono); }
@@ -289,3 +293,14 @@ body.nosidebar #sidebar { display: none; }
 .cm-searchMatch { background: rgba(255, 213, 0, .35); }
 .cm-searchMatch-selected { background: rgba(255, 150, 0, .55); }
 .cm-selectionMatch { background: rgba(120, 160, 255, .25); }
+
+/* ---- export and print ---- */
+/* The document being printed waits out of sight, laid out so that its fonts and images are loaded. */
+#print-root { position: fixed; left: -100000px; top: 0; width: 764px; }
+/* Only that document is ever printed, never the app's own window: not by WebView2's print either. */
+@media print {
+  html, body { height: auto; overflow: visible; background: #fff; color: #1f2328; }
+  body > :not(#print-root) { display: none !important; }
+  #print-root { position: static; width: auto; }
+  body:not(:has(> #print-root))::after { content: "Press Ctrl+Shift+P in emde to print the document."; }
+}
