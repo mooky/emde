@@ -15,7 +15,7 @@ import { yaml } from '@codemirror/lang-yaml';
 import { frontMatter, reparseNewFrontMatter } from './frontmatter.js';
 import { blockField, livePlugin, revealOnInput, revealed, sourceMode } from './livepreview.js';
 import { footnotes } from './links.js';
-import { escapeLabel, linkUrl, pastedImages } from './logic.js';
+import { escapeLabel, formatTable, linkUrl, pastedImages, splitRow } from './logic.js';
 
 export const modeComp = new Compartment();
 // Shared by every tab's state; dispatch after changing it.
@@ -353,6 +353,269 @@ export const formatKeymap = [
   { key: 'Mod-Shift-9', run: toggleList(true) },
 ];
 
+/* ---------- tables ---------- */
+// Everything here works from the table nodes of the parser that draws the document, and changes
+// nothing in a table that the parser and the live view might read differently.
+
+// The lines of the table that line `number` is in, or null. `undefined` when it could not be parsed.
+function tableNode(state, number) {
+  const { doc } = state;
+  const line = doc.line(number);
+  // A table ends at a blank line at the latest, so parsing that far gets the whole of it.
+  let end = number;
+  while (end < doc.lines && !/^[\s>]*$/.test(doc.line(end).text)) end++;
+  const tree = ensureSyntaxTree(state, doc.line(end).to, 200);
+  if (!tree) return line.text.includes('|') ? undefined : null;
+  let found = null;
+  tree.iterate({
+    from: line.from,
+    to: line.to,
+    enter: (n) => {
+      if (n.name === 'Table' && doc.lineAt(n.from).number <= number && number <= doc.lineAt(n.to).number) found = n.node;
+      return !found;
+    },
+  });
+  return found;
+}
+
+const DELIMITER_CELL = /^:?-+:?$/;
+
+// The table of `node` as { first, rows, aligns }, or null when it is not safe to change. Each of
+// `rows` (the header, then the body) is { line, from, cells, pipes }: its line, where its text starts
+// after any quote markers and indent, and its cells as { from, to, text }.
+function readTable(state, node) {
+  const { doc } = state;
+  const parts = [node.getChild('TableHeader'), node.getChild('TableDelimiter'), ...node.getChildren('TableRow')];
+  if (!parts[0] || !parts[1]) return null;
+  const first = doc.lineAt(node.from).number;
+  if (doc.lineAt(node.to).number !== first + parts.length - 1) return null;
+  const depth = (line, from) => line.text.slice(0, from - line.from).split('>').length;
+  const quoted = depth(doc.line(first), node.from);
+  let aligns;
+  let delimiter;
+  const rows = [];
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    const line = doc.line(first + i);
+    if (doc.lineAt(part.from).number !== line.number || depth(line, part.from) !== quoted) return null;
+    const source = doc.sliceString(part.from, line.to);
+    if (i === 1) {
+      const marks = splitRow(source);
+      if (marks.length !== rows[0].cells.length || !marks.every((m) => DELIMITER_CELL.test(m))) return null;
+      aligns = marks.map((m) => (m.startsWith(':') ? (m.endsWith(':') ? 'center' : 'left') : m.endsWith(':') ? 'right' : ''));
+      delimiter = { line, from: part.from };
+      continue;
+    }
+    const pipes = part.getChildren('TableDelimiter').map((d) => d.from);
+    // A line without a pipe may well be a paragraph that was not meant to be part of the table.
+    if (!pipes.length) return null;
+    const bounds = [part.from - 1, ...pipes, line.to];
+    const cells = [];
+    for (let k = 0; k + 1 < bounds.length; k++) {
+      const start = bounds[k] + 1;
+      const segment = doc.sliceString(start, Math.max(start, bounds[k + 1]));
+      const text = segment.replace(/^[ \t]+|[ \t]+$/g, '');
+      // Nothing before a leading pipe or after a trailing one is not a cell.
+      if (!text && (k === 0 || k === bounds.length - 2)) continue;
+      const from = start + (text ? segment.indexOf(text) : Math.min(1, segment.length));
+      cells.push({ from, to: from + text.length, text });
+    }
+    const columns = rows[0]?.cells.length ?? cells.length;
+    if (!columns || cells.length > columns) return null;
+    // The live view does not split at a pipe in inline code, for one.
+    const shown = splitRow(source);
+    for (let c = 0; c < Math.max(shown.length, cells.length); c++) {
+      if ((shown[c] ?? '') !== (cells[c]?.text.replace(/\\\|/g, '|').trim() ?? '')) return null;
+    }
+    rows.push({ line, from: part.from, cells, pipes });
+  }
+  return { first, rows, aligns, delimiter };
+}
+
+// The column of `pos` in a row: the pipes before it, not counting a leading one.
+function columnAt(row, pos, columns) {
+  const leading = row.pipes[0] === row.from ? 1 : 0;
+  return Math.max(0, Math.min(columns - 1, row.pipes.filter((p) => p < pos).length - leading));
+}
+
+// Where the selection is: null when no end of it is in a table, else { node } when all of it is in
+// that one table, else {}.
+function selectedTable(state) {
+  const { doc } = state;
+  const ends = state.selection.ranges.flatMap((r) => [
+    doc.lineAt(r.from).number,
+    // A selection that ends at the start of a line does not take that line.
+    doc.lineAt(r.empty || doc.lineAt(r.to).from !== r.to ? r.to : r.to - 1).number,
+  ]);
+  let node = null;
+  let inside = 0;
+  for (const number of ends) {
+    if (node && doc.lineAt(node.from).number <= number && number <= doc.lineAt(node.to).number) {
+      inside++;
+      continue;
+    }
+    const found = tableNode(state, number);
+    if (found === undefined) return {};
+    if (!found) continue;
+    if (node) return {};
+    node = found;
+    inside++;
+  }
+  // Ends before the table was found may have been outside it.
+  if (!node) return null;
+  return inside === ends.length ? { node } : {};
+}
+
+// Selects the next or previous cell, adding a row after the last one. False outside tables.
+const moveCell = (step) => (view) => {
+  const { state } = view;
+  if (state.readOnly) return false;
+  const at = selectedTable(state);
+  if (!at) return false;
+  // Inside a table Tab never indents, which could break it up.
+  if (!at.node || state.selection.ranges.length > 1) return true;
+  const table = readTable(state, at.node);
+  if (!table) return true;
+  const { rows, delimiter } = table;
+  const columns = table.aligns.length;
+  const range = state.selection.main;
+  // A selection that ends at the start of a line does not take that line.
+  const past = !range.empty && range.head === range.to && state.doc.lineAt(range.head).from === range.head;
+  const head = past ? range.head - 1 : range.head;
+  const number = state.doc.lineAt(head).number - table.first;
+  let index;
+  // From the delimiter line it is as from the end of the header.
+  if (number === 1) index = step > 0 ? columns : columns - 1;
+  else {
+    const r = number ? number - 1 : 0;
+    index = r * columns + columnAt(rows[r], head, columns) + step;
+  }
+  if (index < 0) return true;
+  const r = Math.floor(index / columns);
+  const c = index % columns;
+  const show = (spec) => view.dispatch(state.update({ scrollIntoView: true, ...spec }));
+  if (r === rows.length) {
+    const last = rows.length > 1 ? rows.at(-1) : delimiter;
+    const prefix = state.doc.sliceString(delimiter.line.from, delimiter.from);
+    const insert = `\n${prefix}|${'  |'.repeat(columns)}`;
+    show({
+      changes: { from: last.line.to, insert },
+      selection: { anchor: last.line.to + prefix.length + 3 },
+      userEvent: 'input',
+      annotations: isolateHistory.of('full'),
+    });
+    return true;
+  }
+  const row = rows[r];
+  const cell = row.cells[c];
+  if (cell) {
+    show({ selection: { anchor: cell.from, head: cell.to }, userEvent: 'select' });
+    return true;
+  }
+  // A short row gets the cells it is missing, up to this one.
+  const text = row.line.text.trimEnd();
+  const end = row.line.from + text.length;
+  const open = row.pipes.at(-1) === end - 1;
+  const insert = (open ? '' : ' |') + '  |'.repeat(c - row.cells.length + 1);
+  show({ changes: { from: end, to: row.line.to, insert }, selection: { anchor: end + insert.length - 2 }, userEvent: 'input', annotations: isolateHistory.of('full') });
+  return true;
+};
+
+// Rewrites the table that holds the selection with its pipes lined up, after `op` has changed its
+// rows. All in one undo step. False outside tables.
+const tableCommand = (op) => (view) => {
+  const { state } = view;
+  if (state.readOnly) return false;
+  const at = selectedTable(state);
+  if (!at) return false;
+  const table = at.node && readTable(state, at.node);
+  if (!table) return true;
+  const { rows, delimiter, first } = table;
+  const columns = table.aligns.length;
+  // Each end of each selection as a row, a column and a place in the cell's text.
+  const spot = (pos) => {
+    const number = state.doc.lineAt(pos).number - first;
+    // Neither the delimiter line nor the line after the table is a row.
+    if (number === 1 || number > rows.length) return { pos };
+    const r = number ? number - 1 : 0;
+    const c = columnAt(rows[r], pos, columns);
+    const cell = rows[r].cells[c];
+    return { r, c, offset: cell ? Math.max(0, Math.min(cell.text.length, pos - cell.from)) : 0 };
+  };
+  const spots = state.selection.ranges.map((range) => [spot(range.anchor), spot(range.head)]);
+  const cells = rows.map((row) => Array.from({ length: columns }, (_, c) => row.cells[c]?.text ?? ''));
+  const aligns = [...table.aligns];
+  // The column the command is about; with selections in several there is no telling which.
+  let column;
+  const used = new Set(spots.flat().filter((s) => s.c !== undefined).map((s) => s.c));
+  if (used.size === 1) [column] = used;
+  const moved = op(cells, aligns, column);
+  if (!moved) return true;
+
+  const { lines, at: starts } = formatTable(cells, aligns);
+  const changes = [];
+  [rows[0], delimiter, ...rows.slice(1)].forEach((row, i) => {
+    if (state.doc.sliceString(row.from, row.line.to) !== lines[i]) changes.push({ from: row.from, to: row.line.to, insert: lines[i] });
+  });
+  if (!changes.length) return true;
+  const set = state.changes(changes);
+  const place = (s) => {
+    if (s.r === undefined) return set.mapPos(s.pos, -1);
+    const c = moved(s.c);
+    const offset = c === s.c || c === undefined ? s.offset : 0;
+    const to = c ?? s.c;
+    return set.mapPos(rows[s.r].from, -1) + starts[s.r][to] + Math.min(offset, cells[s.r][to].length);
+  };
+  const selection = EditorSelection.create(
+    spots.map(([anchor, head]) => EditorSelection.range(place(anchor), place(head))),
+    state.selection.mainIndex,
+  );
+  return apply(view, { changes: set, selection }, 'input.table');
+};
+
+// Each of these changes the cells and alignments and returns where a column's caret goes, or nothing
+// to leave the table as it is.
+export const tidyTable = tableCommand(() => (c) => c);
+
+const insertColumn = (after) =>
+  tableCommand((cells, aligns, column) => {
+    if (column === undefined) return null;
+    const at = column + after;
+    for (const row of cells) row.splice(at, 0, '');
+    aligns.splice(at, 0, '');
+    return () => at;
+  });
+export const insertColumnBefore = insertColumn(0);
+export const insertColumnAfter = insertColumn(1);
+
+export const deleteColumn = tableCommand((cells, aligns, column) => {
+  if (column === undefined || aligns.length === 1) return null;
+  for (const row of cells) row.splice(column, 1);
+  aligns.splice(column, 1);
+  return () => Math.min(column, aligns.length - 1);
+});
+
+// Aligning a column the way it is already aligned takes the alignment off.
+export const alignColumn = (align) =>
+  tableCommand((cells, aligns, column) => {
+    if (column === undefined) return null;
+    aligns[column] = aligns[column] === align ? '' : align;
+    return (c) => c;
+  });
+
+// Alt+Shift with a letter: AltGr arrives as Ctrl+Alt, so these take no typed character. Tab and
+// Shift+Tab fall through outside tables, and Esc or Ctrl+M still frees Tab to leave the editor.
+export const tableKeymap = [
+  { key: 'Tab', run: moveCell(1), shift: moveCell(-1) },
+  { key: 'Alt-Shift-t', run: tidyTable },
+  { key: 'Alt-Shift-b', run: insertColumnBefore },
+  { key: 'Alt-Shift-i', run: insertColumnAfter },
+  { key: 'Alt-Shift-d', run: deleteColumn },
+  { key: 'Alt-Shift-l', run: alignColumn('left') },
+  { key: 'Alt-Shift-c', run: alignColumn('center') },
+  { key: 'Alt-Shift-r', run: alignColumn('right') },
+];
+
 export function baseExtensions({ onChange, source, onImages }) {
   return [
     history(),
@@ -367,6 +630,7 @@ export function baseExtensions({ onChange, source, onImages }) {
     highlightSelectionMatches(),
     keymap.of([
       ...formatKeymap,
+      ...tableKeymap,
       { key: 'Mod-h', run: openSearchPanel },
       indentWithTab,
       ...searchKeymap,

@@ -9,6 +9,7 @@ A small, fast Markdown editor for Windows with live preview. It is a single `emd
 ## Features
 
 - **Live preview.** Markdown markup is hidden except where you are editing. Headings, emphasis, links, task lists, tables, images and fenced code are rendered in place. `Ctrl+/` switches to source mode.
+- **Table editing.** In a table `Tab` and `Shift+Tab` move from cell to cell, adding a row after the last one, and [shortcuts](#keyboard-shortcuts) add, remove and align columns and line up the pipes. A table that could be read two ways is left as it is: one with a pipe inside inline code that is not written `\|`, a row with more cells than the header or with no pipe at all, or quote markers that differ between its lines.
 - **Mermaid diagrams**, rendered natively in flat black and white, hand drawn, or in [theme colours](#diagram-themes).
 - **Tabs and one window.** Opening another file while emde is running adds a tab to the existing window.
 - **Sidebar** with a file tree, an article list with previews (sort by name or modified date) and a document outline.
@@ -91,6 +92,12 @@ The themes are `default`, `base`, `dark`, `forest`, `neutral`, `neo`, `neo-dark`
 | `Ctrl+K` / `Ctrl+E` | Link / inline code |
 | `Ctrl+1` … `Ctrl+6` | Heading level 1 to 6 |
 | `Ctrl+Shift+8` / `Ctrl+Shift+9` | Bulleted / numbered list |
+| `Tab` / `Shift+Tab` | In a table: next / previous cell. Elsewhere: indent / outdent |
+| `Alt+Shift+T` | Tidy the table |
+| `Alt+Shift+B` / `Alt+Shift+I` | Insert a column before / after |
+| `Alt+Shift+D` | Delete the column |
+| `Alt+Shift+L` / `Alt+Shift+C` / `Alt+Shift+R` | Align the column left / center / right |
+| `Esc` then `Tab`, or `Ctrl+M` | Let `Tab` leave the editor (`Ctrl+M` switches this on and off) |
 | `Ctrl+F` or `Ctrl+H` | Find and replace |
 | `Ctrl+/` | Toggle source mode |
 | `Ctrl+Shift+E` | Copy or save a diagram |
