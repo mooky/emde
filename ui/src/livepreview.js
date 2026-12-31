@@ -6,6 +6,7 @@ import { Decoration, EditorView, ViewPlugin, WidgetType } from '@codemirror/view
 import { syntaxTree } from '@codemirror/language';
 import { call } from './host.js';
 import { fitLabels, flat } from './flat.js';
+import { definedLabels, isFootnoteDef, normLabel } from './links.js';
 import { CALLOUT, calloutLabel } from './preview.js';
 import { sketch, uniquifyIds } from './sketch.js';
 
@@ -93,29 +94,44 @@ function splitRow(line) {
 }
 
 const INLINE_RE =
-  /`([^`]+)`|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\s][^*]*)\*|~~([^~]+)~~|\[([^\]]*)\]\(([^)\s]+)\)|<br\s*\/?>/g;
+  /`([^`]+)`|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\s][^*]*)\*|~~([^~]+)~~|\[([^\]]*)\]\(([^)\s]+)\)|<br\s*\/?>|\[\^([^\s[\]]+)\]|\[([^\]]+)\](?:\[([^\]]*)\])?/g;
 
-function appendInline(parent, text) {
+// A link in a table cell; `kind` says what `target` is, as in linkAttrs.
+function tableLink(text, target, kind) {
+  const a = el('a', kind === 'fn' ? 'cm-fn' : null, text);
+  a.dataset.url = target;
+  if (kind) a.dataset.kind = kind;
+  return a;
+}
+
+function appendInline(parent, text, labels) {
   let last = 0;
   INLINE_RE.lastIndex = 0;
   let m;
   while ((m = INLINE_RE.exec(text))) {
+    // Brackets with nothing defined for them are only text.
+    const note = m[8] != null && labels.has(normLabel('^' + m[8]));
+    const ref = m[9] != null && labels.has(normLabel(m[10] || m[9]));
+    if ((m[8] != null && !note) || (m[9] != null && !ref)) {
+      // Look again from inside them: there may be other markup there.
+      INLINE_RE.lastIndex = m.index + 1;
+      continue;
+    }
     if (m.index > last) parent.append(text.slice(last, m.index));
     if (m[1] != null) parent.append(el('code', null, m[1]));
     else if (m[2] != null || m[3] != null) parent.append(el('strong', null, m[2] ?? m[3]));
     else if (m[4] != null) parent.append(el('em', null, m[4]));
     else if (m[5] != null) parent.append(el('del', null, m[5]));
-    else if (m[7] != null) {
-      const a = el('a', null, m[6] || m[7]);
-      a.dataset.url = m[7];
-      parent.append(a);
-    } else parent.append(document.createElement('br'));
+    else if (m[7] != null) parent.append(tableLink(m[6] || m[7], m[7]));
+    else if (note) parent.append(tableLink(m[8], m[8], 'fn'));
+    else if (ref) parent.append(tableLink(m[9], m[10] || m[9], 'ref'));
+    else parent.append(document.createElement('br'));
     last = INLINE_RE.lastIndex;
   }
   if (last < text.length) parent.append(text.slice(last));
 }
 
-function buildTable(text) {
+function buildTable(text, labels) {
   const lines = text.split('\n').filter((l) => l.trim() !== '');
   const head = splitRow(lines[0] || '');
   const aligns = splitRow(lines[1] || '').map((c) => {
@@ -129,7 +145,7 @@ function buildTable(text) {
   head.forEach((h, i) => {
     const th = el('th');
     if (aligns[i]) th.style.textAlign = aligns[i];
-    appendInline(th, h);
+    appendInline(th, h, labels);
     tr.append(th);
   });
   thead.append(tr);
@@ -141,7 +157,7 @@ function buildTable(text) {
     for (let i = 0; i < head.length; i++) {
       const td = el('td');
       if (aligns[i]) td.style.textAlign = aligns[i];
-      appendInline(td, cells[i] ?? '');
+      appendInline(td, cells[i] ?? '', labels);
       r.append(td);
     }
     tbody.append(r);
@@ -159,16 +175,20 @@ function enterBlock(view, dom) {
 }
 
 class TableWidget extends WidgetType {
-  constructor(text) {
+  constructor(text, doc) {
     super();
     this.text = text;
+    const used = [...text.matchAll(/\[([^[\]]+)\]/g)].map((m) => normLabel(m[1]));
+    const defined = used.length ? definedLabels(doc) : null;
+    this.labels = new Set(used.filter((l) => defined.has(l)));
+    this.key = [...this.labels].join('\n');
   }
   eq(o) {
-    return o.text === this.text;
+    return o.text === this.text && o.key === this.key;
   }
   toDOM(view) {
     const wrap = el('div', 'cm-tblw');
-    wrap.append(buildTable(this.text));
+    wrap.append(buildTable(this.text, this.labels));
     wrap.addEventListener('mousedown', (e) => {
       if (e.target.closest('a') && (e.ctrlKey || e.metaKey)) return;
       e.preventDefault();
@@ -365,6 +385,12 @@ function calloutMarker(doc, quote) {
   return m && { type: m[1].toLowerCase(), from: text.from, to: text.from + m[1].length + 3 };
 }
 
+const linkAttrs = (url, kind) => ({
+  'data-url': url,
+  ...(kind && { 'data-kind': kind }),
+  title: kind === 'fn' || kind === 'back' || url.startsWith('#') ? 'Ctrl+click to jump' : 'Ctrl+click to open',
+});
+
 function selTouches(state) {
   if (!state.field(revealed)) return () => false;
   const sel = state.selection.ranges;
@@ -386,6 +412,20 @@ export function buildInline(view) {
     const l1 = doc.lineAt(a).number;
     const l2 = doc.lineAt(b).number;
     for (let n = l1; n <= l2; n++) out.push(ld(cls).range(doc.line(n).from));
+  };
+
+  // `[^label]` as a superscript in the text, or as the label of its definition. Left as typed
+  // when there is no definition.
+  const footnote = (from, to, def) => {
+    const label = doc.sliceString(from + 2, to - 1);
+    if (!definedLabels(doc).has(normLabel('^' + label))) return;
+    out.push(
+      Decoration.mark({ class: def ? 'cm-fndef' : 'cm-fn', attributes: linkAttrs(label, def ? 'back' : 'fn') }).range(from, to),
+    );
+    if (!touches(from, to)) {
+      hide(from, from + 2);
+      hide(to - 1, to);
+    }
   };
 
   for (const { from, to } of view.visibleRanges) {
@@ -439,20 +479,33 @@ export function buildInline(view) {
         } else if (name === 'Link') {
           if (markers.has(node.from)) return false;
           const urlNode = node.node.getChild('URL');
-          const url = urlNode ? doc.sliceString(urlNode.from, urlNode.to) : '';
-          out.push(
-            Decoration.mark({
-              class: 'cm-lnk',
-              attributes: url ? { 'data-url': url, title: 'Ctrl+click to open' } : {},
-            }).range(node.from, node.to),
-          );
+          const marks = [];
+          for (let c = node.node.firstChild; c; c = c.nextSibling) if (c.name === 'LinkMark') marks.push(c);
+          let attributes = urlNode ? linkAttrs(doc.sliceString(urlNode.from, urlNode.to)) : {};
+          // `[text][label]`, `[text][]` or `[text]`: the target is in a definition elsewhere.
+          if (!urlNode && marks.length === 2) {
+            const label = node.node.getChild('LinkLabel');
+            const name =
+              label && label.to - label.from > 2
+                ? doc.sliceString(label.from + 1, label.to - 1)
+                : doc.sliceString(marks[0].to, marks[1].from);
+            if (definedLabels(doc).has(normLabel(name))) attributes = linkAttrs(name, 'ref');
+          }
+          out.push(Decoration.mark({ class: 'cm-lnk', attributes }).range(node.from, node.to));
           if (!touches(node.from, node.to)) {
-            const marks = [];
-            for (let c = node.node.firstChild; c; c = c.nextSibling) if (c.name === 'LinkMark') marks.push(c);
             if (marks.length >= 2) {
               hide(marks[0].from, marks[0].to);
               hide(marks[1].from, node.to);
             }
+          }
+        } else if (name === 'FootnoteRef') {
+          footnote(node.from, node.to, isFootnoteDef(doc, node.from, node.to));
+        } else if (name === 'LinkReference') {
+          // A footnote definition whose text is a single word parses as a link definition.
+          const label = node.node.getChild('LinkLabel');
+          if (label && doc.sliceString(label.from, label.from + 2) === '[^') {
+            footnote(label.from, label.to, true);
+            return false;
           }
         } else if (name === 'Autolink') {
           out.push(Decoration.mark({ class: 'cm-lnk' }).range(node.from, node.to));
@@ -460,7 +513,7 @@ export function buildInline(view) {
           out.push(
             Decoration.mark({
               class: 'cm-lnk',
-              attributes: { 'data-url': doc.sliceString(node.from, node.to) },
+              attributes: linkAttrs(doc.sliceString(node.from, node.to)),
             }).range(node.from, node.to),
           );
         } else if (name === 'Blockquote') {
@@ -592,7 +645,7 @@ function buildBlocks(state) {
   for (let n = syntaxTree(state).topNode.firstChild; n; n = n.nextSibling) {
     if (n.name === 'Table' && !touches(n.from, n.to)) {
       out.push(
-        Decoration.replace({ widget: new TableWidget(doc.sliceString(n.from, n.to)), block: true }).range(n.from, n.to),
+        Decoration.replace({ widget: new TableWidget(doc.sliceString(n.from, n.to), doc), block: true }).range(n.from, n.to),
       );
     } else if (n.name === 'FencedCode' && !touches(n.from, n.to)) {
       const fake = { node: n, from: n.from, to: n.to, name: n.name };

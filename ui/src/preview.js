@@ -19,6 +19,8 @@ function plain(line) {
     .replace(/^\s*(>\s*)+/, '')
     .replace(/^\s*([-*+]|\d+[.)])\s+(\[[ xX]\]\s+)?/, '')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    // Footnote references, but not what only looks like one inside code.
+    .replace(/(`[^`]*`)|\[\^[^\s[\]]+\](?!\()/g, (m, code) => code ?? '')
     .replace(/\[([^\]]*)\](\([^)]*\)|\[[^\]]*\])/g, '$1')
     .replace(/<((https?|mailto):[^>\s]+)>/g, '$1')
     .replace(/(\*\*|~~|`)/g, '')

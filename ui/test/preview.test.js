@@ -90,3 +90,7 @@ test('recognises front matter as the editor does', () => {
   assert.equal(previewText('---\nBody'), 'Body');
   assert.equal(previewText('\n---\nBody\n---'), 'Body');
 });
+
+test('footnotes are left out of the snippet', () => {
+  assert.equal(previewText('A[^1] and `[^a-z]` end[^n][^2].\n\n[^1]: Note text.\n[^n]: word\n'), 'A and [^a-z] end.');
+});
