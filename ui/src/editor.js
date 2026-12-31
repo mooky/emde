@@ -478,7 +478,10 @@ const moveCell = (step) => (view) => {
   if (!table) return true;
   const { rows, delimiter } = table;
   const columns = table.aligns.length;
-  const { head } = state.selection.main;
+  const range = state.selection.main;
+  // A selection that ends at the start of a line does not take that line.
+  const past = !range.empty && range.head === range.to && state.doc.lineAt(range.head).from === range.head;
+  const head = past ? range.head - 1 : range.head;
   const number = state.doc.lineAt(head).number - table.first;
   let index;
   // From the delimiter line it is as from the end of the header.
@@ -532,7 +535,8 @@ const tableCommand = (op) => (view) => {
   // Each end of each selection as a row, a column and a place in the cell's text.
   const spot = (pos) => {
     const number = state.doc.lineAt(pos).number - first;
-    if (number === 1) return { pos };
+    // Neither the delimiter line nor the line after the table is a row.
+    if (number === 1 || number > rows.length) return { pos };
     const r = number ? number - 1 : 0;
     const c = columnAt(rows[r], pos, columns);
     const cell = rows[r].cells[c];

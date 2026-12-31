@@ -105,6 +105,32 @@ test('selections across a table edge, or several in one, change nothing', () => 
   }
 });
 
+test('a selection ending at the start of the line after a table counts as the last row', () => {
+  // As a triple click on the last row, or Shift+Down from it, leaves it; both ways round.
+  const text = '| a | b |\n|---|---|\n^| 1 | 2 |\n$\nafter';
+  assert.equal(run(tab, text), '| a | b |\n|---|---|\n| 1 | 2 |\n| |^ |  |\n\nafter');
+  assert.equal(run(back, text), '| a | b |\n|---|---|\n| ^1$ | 2 |\n\nafter');
+  // From the end of the last row it takes only the line break.
+  assert.equal(run(tab, '| a |\n|---|\n| 1 | ^\n$\nafter'), '| a |\n|---|\n| 1 | \n| |^ |\n\nafter');
+  assert.equal(run(tab, '| a |\n^|---|\n$\nafter'), '| a |\n|---|\n| |^ |\n\nafter');
+  for (const command of [tidyTable, insertColumnBefore, insertColumnAfter, deleteColumn, alignColumn('right')]) {
+    for (const backwards of [false, true]) {
+      const v = view(text);
+      const { from, to } = v.state.selection.main;
+      if (backwards) v.state = v.state.update({ selection: { anchor: to, head: from } }).state;
+      const before = v.state.doc.toString();
+      assert.equal(command(v), true);
+      assert.match(v.state.doc.toString(), /\n\nafter$/);
+      const range = v.state.selection.main;
+      assert.equal(v.state.doc.lineAt(range.to).text, '');
+      if (command !== tidyTable) {
+        undo(v);
+        assert.equal(v.state.doc.toString(), before);
+      }
+    }
+  }
+});
+
 test('tidy lines up the pipes, in one undo step', () => {
   const messy = 'a|bb\n:-|--:\nlonger text|1|\n||';
   const v = view(messy);
