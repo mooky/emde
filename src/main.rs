@@ -55,10 +55,36 @@ const INDEX_HTML: &[u8] = include_bytes!("../ui/dist/index.html");
 const APP_JS: &[u8] = include_bytes!("../ui/dist/app.js");
 const APP_CSS: &[u8] = include_bytes!("../ui/dist/app.css");
 const DIAGRAM_FONT: &[u8] = include_bytes!("../ui/dist/virgil.woff2");
+/// The fonts the math stylesheet asks for, by the name after "KaTeX_".
+macro_rules! math_fonts {
+    ($($name:literal),*) => {
+        &[$(($name, include_bytes!(concat!("../ui/dist/fonts/KaTeX_", $name, ".woff2")))),*]
+    };
+}
+const MATH_FONTS: &[(&str, &[u8])] = math_fonts![
+    "AMS-Regular", "Caligraphic-Bold", "Caligraphic-Regular", "Fraktur-Bold", "Fraktur-Regular",
+    "Main-Bold", "Main-BoldItalic", "Main-Italic", "Main-Regular", "Math-BoldItalic", "Math-Italic",
+    "SansSerif-Bold", "SansSerif-Italic", "SansSerif-Regular", "Script-Regular", "Size1-Regular",
+    "Size2-Regular", "Size3-Regular", "Size4-Regular", "Typewriter-Regular"
+];
+
+fn math_font(path: &str) -> Option<&'static [u8]> {
+    let name = path.strip_prefix("/fonts/KaTeX_")?.strip_suffix(".woff2")?;
+    MATH_FONTS.iter().find(|f| f.0 == name).map(|f| f.1)
+}
+
 /// Resource id of the application icon that build.rs embeds.
 const ICON_ID: u16 = 1;
 /// Embedded so the notices travel with a lone emde.exe.
-const LICENSES: &str = concat!(include_str!("../licenses/Virgil-OFL.txt"), "\n\n", include_str!("../licenses/roughjs-MIT.txt"));
+const LICENSES: &str = concat!(
+    include_str!("../licenses/Virgil-OFL.txt"),
+    "\n\n",
+    include_str!("../licenses/roughjs-MIT.txt"),
+    "\n\n",
+    include_str!("../licenses/KaTeX-MIT.txt"),
+    "\n\n",
+    include_str!("../licenses/KaTeX-fonts-OFL.txt")
+);
 
 fn message_box(title: &str, text: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
@@ -186,6 +212,7 @@ fn main() {
                 "/app.css" => (200, "text/css; charset=utf-8", APP_CSS.into()),
                 "/virgil.woff2" => (200, "font/woff2", DIAGRAM_FONT.into()),
                 "/licenses.txt" => (200, "text/plain; charset=utf-8", LICENSES.as_bytes().into()),
+                p if math_font(p).is_some() => (200, "font/woff2", math_font(p).unwrap_or_default().into()),
                 p if p.starts_with("/file/") => match host::serve_local_image(&p[6..]) {
                     Some((m, b)) => (200, m, b.into()),
                     None => (404, "text/plain", b"not found".to_vec().into()),

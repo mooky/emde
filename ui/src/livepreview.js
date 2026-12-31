@@ -7,7 +7,7 @@ import { syntaxTree } from '@codemirror/language';
 import { call } from './host.js';
 import { fitLabels, flat } from './flat.js';
 import { definedLabels, isFootnoteDef, normLabel } from './links.js';
-import { exportSvg, splitRow } from './logic.js';
+import { exportSvg, mathAt, mathHtml, splitRow } from './logic.js';
 import { CALLOUT, calloutLabel } from './preview.js';
 import { sketch, uniquifyIds } from './sketch.js';
 
@@ -70,8 +70,107 @@ export function imageUrl(src) {
   return 'http://emde.localhost/file/' + encodeURIComponent(full);
 }
 
+/* ---------- math ---------- */
+
+// Typesetting and layout are synchronous, so a long run of formulas is done a slice at a time and
+// the window keeps answering. Past the queue's limit a formula stays as its source.
+const MATH_SLICE = 50; // milliseconds of typesetting, or their worth in HTML to lay out
+const HTML_PER_MS = 3000; // characters
+const MATH_QUEUE = 3000;
+const mathCache = new Map();
+let mathCached = 0; // characters of HTML in it
+let mathQueue = [];
+let mathSpent = 0;
+let mathTimer = 0;
+
+function typeset(node, tex, display) {
+  const key = (display ? 'd' : 'i') + tex;
+  let r = mathCache.get(key);
+  const t = performance.now();
+  if (!r) {
+    r = mathHtml(tex, display);
+    if (mathCache.size > 500 || mathCached > 10e6) {
+      mathCache.clear();
+      mathCached = 0;
+    }
+    mathCached += r.html?.length ?? 0;
+    mathCache.set(key, r);
+  }
+  mathSpent += performance.now() - t + (r.html?.length ?? 0) / HTML_PER_MS;
+  if (r.ok) node.innerHTML = r.html; // KaTeX's output, with `trust: false`: no links, loads or handlers
+  else {
+    node.classList.add('cm-math-err');
+    node.title = r.error;
+  }
+}
+
+function pumpMath() {
+  mathTimer = mathSpent = 0;
+  const views = new Set();
+  let done = 0;
+  while (done < mathQueue.length && mathSpent < MATH_SLICE) {
+    const { node, tex, display, view } = mathQueue[done++];
+    // One scrolled or edited away since is not worth the time.
+    if (!node.isConnected) continue;
+    typeset(node, tex, display);
+    views.add(view);
+  }
+  mathQueue = mathQueue.slice(done);
+  for (const view of views) view.requestMeasure();
+  if (mathQueue.length) mathTimer = setTimeout(pumpMath);
+}
+
+// `source` as written, delimiters included, shows until the formula is drawn, and for good if it cannot be.
+function mathNode(view, source, tex, display) {
+  const node = el('span', display ? 'cm-math cm-math-display' : 'cm-math', source);
+  if (mathSpent < MATH_SLICE) typeset(node, tex, display);
+  else if (mathQueue.length < MATH_QUEUE) mathQueue.push({ node, tex, display, view });
+  mathTimer ||= setTimeout(pumpMath);
+  return node;
+}
+
+// The TeX of a `$$` block, without the dollars and the quote markers of the lines it runs across.
+function blockTex(doc, node) {
+  let tex = '';
+  let at = node.from + 2;
+  for (const q of node.getChildren('QuoteMark')) {
+    tex += doc.sliceString(at, q.from);
+    at = doc.sliceString(q.to, q.to + 1) === ' ' ? q.to + 1 : q.to;
+  }
+  return tex + doc.sliceString(at, node.to - 2);
+}
+
+class MathWidget extends WidgetType {
+  // `block`: a `$$` block, which a click opens like a table; 'nested' for one in a quote or list.
+  constructor(tex, display, block) {
+    super();
+    this.tex = tex;
+    this.display = display;
+    this.block = block;
+  }
+  eq(o) {
+    return o.tex === this.tex && o.display === this.display && o.block === this.block;
+  }
+  toDOM(view) {
+    const mark = this.display ? '$$' : '$';
+    const node = mathNode(view, mark + this.tex + mark, this.tex, this.display);
+    if (!this.block) return node;
+    // In a line of its own, a div would leave an empty line above and below itself.
+    const wrap = this.block === 'nested' ? el('span', 'cm-mathblock cm-mathblock-in') : el('div', 'cm-mathblock');
+    wrap.append(node);
+    wrap.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      enterBlock(view, wrap);
+    });
+    return wrap;
+  }
+  ignoreEvent() {
+    return !!this.block;
+  }
+}
+
 const INLINE_RE =
-  /`([^`]+)`|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\s][^*]*)\*|~~([^~]+)~~|\[([^\]]*)\]\(([^)\s]+)\)|<br\s*\/?>|\[\^([^\s[\]]+)\]|\[([^\]]+)\](?:\[([^\]]*)\])?/g;
+  /`([^`]+)`|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\s][^*]*)\*|~~([^~]+)~~|\[([^\]]*)\]\(([^)\s]+)\)|<br\s*\/?>|\[\^([^\s[\]]+)\]|\[([^\]]+)\](?:\[([^\]]*)\])?|\$\$?/g;
 
 // A link in a table cell; `kind` says what `target` is, as in linkAttrs.
 function tableLink(text, target, kind) {
@@ -81,11 +180,19 @@ function tableLink(text, target, kind) {
   return a;
 }
 
-function appendInline(parent, text, labels) {
+function appendInline(parent, text, labels, view) {
   let last = 0;
   INLINE_RE.lastIndex = 0;
   let m;
   while ((m = INLINE_RE.exec(text))) {
+    if (m[0][0] === '$') {
+      const math = mathAt(text, m.index);
+      if (!math) continue;
+      if (m.index > last) parent.append(text.slice(last, m.index));
+      parent.append(mathNode(view, text.slice(m.index, math.end), math.tex, math.display));
+      last = INLINE_RE.lastIndex = math.end;
+      continue;
+    }
     // Brackets with nothing defined for them are only text.
     const note = m[8] != null && labels.has(normLabel('^' + m[8]));
     const ref = m[9] != null && labels.has(normLabel(m[10] || m[9]));
@@ -108,7 +215,7 @@ function appendInline(parent, text, labels) {
   if (last < text.length) parent.append(text.slice(last));
 }
 
-function buildTable(text, labels) {
+function buildTable(text, labels, view) {
   const lines = text.split('\n').filter((l) => l.trim() !== '');
   const head = splitRow(lines[0] || '');
   const aligns = splitRow(lines[1] || '').map((c) => {
@@ -122,7 +229,7 @@ function buildTable(text, labels) {
   head.forEach((h, i) => {
     const th = el('th');
     if (aligns[i]) th.style.textAlign = aligns[i];
-    appendInline(th, h, labels);
+    appendInline(th, h, labels, view);
     tr.append(th);
   });
   thead.append(tr);
@@ -134,7 +241,7 @@ function buildTable(text, labels) {
     for (let i = 0; i < head.length; i++) {
       const td = el('td');
       if (aligns[i]) td.style.textAlign = aligns[i];
-      appendInline(td, cells[i] ?? '', labels);
+      appendInline(td, cells[i] ?? '', labels, view);
       r.append(td);
     }
     tbody.append(r);
@@ -165,7 +272,7 @@ class TableWidget extends WidgetType {
   }
   toDOM(view) {
     const wrap = el('div', 'cm-tblw');
-    wrap.append(buildTable(this.text, this.labels));
+    wrap.append(buildTable(this.text, this.labels, view));
     wrap.addEventListener('mousedown', (e) => {
       if (e.target.closest('a') && (e.ctrlKey || e.metaKey)) return;
       e.preventDefault();
@@ -544,6 +651,19 @@ export function buildInline(view) {
           if (!touches(node.from, node.to)) {
             for (let c = node.node.firstChild; c; c = c.nextSibling) if (c.name === 'CodeMark') hide(c.from, c.to);
           }
+        } else if (name === 'InlineMath') {
+          if (touches(node.from, node.to)) out.push(Decoration.mark({ class: 'cm-math-src' }).range(node.from, node.to));
+          else {
+            const source = doc.sliceString(node.from, node.to);
+            const mark = source.startsWith('$$') ? 2 : 1;
+            const widget = new MathWidget(source.slice(mark, -mark), mark === 2, false);
+            out.push(Decoration.replace({ widget }).range(node.from, node.to));
+          }
+          return false;
+        } else if (name === 'BlockMath') {
+          // Drawn by `blockField`; the quote markers inside are only of interest in the source.
+          if (!touches(node.from, node.to)) return false;
+          out.push(Decoration.mark({ class: 'cm-math-src' }).range(node.from, node.to));
         } else if (name === 'Image') {
           if (!touches(node.from, node.to)) {
             const urlNode = node.node.getChild('URL');
@@ -717,15 +837,31 @@ export const livePlugin = ViewPlugin.fromClass(
   { decorations: (v) => v.decorations },
 );
 
-/* ---------- block widgets (tables, mermaid) ---------- */
+/* ---------- block widgets (tables, mermaid, math) ---------- */
+
+const CONTAINERS = new Set(['Blockquote', 'BulletList', 'OrderedList', 'ListItem']);
 
 function buildBlocks(state) {
   if (state.facet(sourceMode)) return Decoration.none;
   const touches = selTouches(state);
   const doc = state.doc;
   const out = [];
+  // `$$` blocks in quotes and lists. Their replacement starts and ends inside a line.
+  const nested = (parent) => {
+    for (let n = parent.firstChild; n; n = n.nextSibling) {
+      if (CONTAINERS.has(n.name)) nested(n);
+      else if (n.name === 'BlockMath' && !touches(n.from, n.to)) {
+        out.push(Decoration.replace({ widget: new MathWidget(blockTex(doc, n), true, 'nested') }).range(n.from, n.to));
+      }
+    }
+  };
   for (let n = syntaxTree(state).topNode.firstChild; n; n = n.nextSibling) {
-    if (n.name === 'Table' && !touches(n.from, n.to)) {
+    if (CONTAINERS.has(n.name)) nested(n);
+    else if (n.name === 'BlockMath' && !touches(n.from, n.to)) {
+      out.push(
+        Decoration.replace({ widget: new MathWidget(blockTex(doc, n), true, true), block: true }).range(n.from, n.to),
+      );
+    } else if (n.name === 'Table' && !touches(n.from, n.to)) {
       out.push(
         Decoration.replace({ widget: new TableWidget(doc.sliceString(n.from, n.to), doc), block: true }).range(n.from, n.to),
       );

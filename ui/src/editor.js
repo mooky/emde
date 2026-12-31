@@ -15,7 +15,7 @@ import { yaml } from '@codemirror/lang-yaml';
 import { frontMatter, reparseNewFrontMatter } from './frontmatter.js';
 import { blockField, livePlugin, revealOnInput, revealed, sourceMode } from './livepreview.js';
 import { footnotes } from './links.js';
-import { escapeLabel, formatTable, linkUrl, pastedImages, splitRow } from './logic.js';
+import { MAX_TEX, escapeLabel, formatTable, linkUrl, mathAt, pastedImages, splitRow } from './logic.js';
 
 export const modeComp = new Compartment();
 // Shared by every tab's state; dispatch after changing it.
@@ -33,8 +33,95 @@ const codeLanguages = [
   L('yaml', ['yml', 'toml'], () => yaml()),
 ];
 
+/* ---------- math ---------- */
+// `$…$` and `$$…$$` within a line, and `$$` blocks. Parsed, so that dollars in code stay code and
+// Markdown characters in a formula stay part of it.
+
+// The quote markers a line has to repeat to stay in the same block.
+const QUOTE_MARK = /^[ \t]{0,3}>[ \t]?/;
+
+// How many lines after this one a `$$` block takes, or -1 when it is not closed. A blank line ends
+// the search, as does the next `$$`, so that all searches together pass over the text once.
+function mathLines(cx, line) {
+  const first = line.text.slice(line.pos + 2).trimEnd();
+  const closes = (s) => s.endsWith('$$') && !s.endsWith('\\$$') && s.indexOf('$$') === s.length - 2;
+  if (first.includes('$$')) return closes(first) && first.slice(0, -2).trim() ? 0 : -1;
+  let quotes = 0;
+  let inList = false;
+  for (let d = 1; d < cx.depth; d++) {
+    const name = cx.parentType(d).name;
+    if (name === 'Blockquote') quotes++;
+    else if (name === 'ListItem') inList = true;
+  }
+  let prefix = line.text;
+  let marks = 0;
+  for (let q = 0; q < quotes; q++) {
+    const m = QUOTE_MARK.exec(prefix);
+    if (!m) break;
+    marks += m[0].length;
+    prefix = prefix.slice(m[0].length);
+  }
+  const indent = inList ? line.pos - marks : 0;
+  let length = first.length;
+  for (let n = 1, pos = cx.lineStart + line.text.length + 1; pos < cx.input.length && length <= MAX_TEX; n++) {
+    let text = cx.lineChunkAt(pos);
+    pos += text.length + 1;
+    for (let q = 0; q < quotes; q++) {
+      const m = QUOTE_MARK.exec(text);
+      if (!m) return -1;
+      text = text.slice(m[0].length);
+    }
+    const body = text.trim();
+    if (!body || /^(```|~~~)/.test(body) || text.length - text.trimStart().length < indent) return -1;
+    length += text.length;
+    if (body.includes('$$')) return closes(body) && length <= MAX_TEX + 2 ? n : -1;
+  }
+  return -1;
+}
+
+const startsMath = (line) => line.next === 36 /* $ */ && line.text.charCodeAt(line.pos + 1) === 36 && line.indent < line.baseIndent + 4;
+
+export const math = {
+  defineNodes: [{ name: 'BlockMath', block: true }, 'InlineMath', 'MathMark'],
+  parseBlock: [
+    {
+      name: 'BlockMath',
+      before: 'FencedCode',
+      parse(cx, line) {
+        const lines = startsMath(line) ? mathLines(cx, line) : -1;
+        if (lines < 0) return false;
+        const from = cx.lineStart + line.pos;
+        const children = [cx.elt('MathMark', from, from + 2)];
+        for (let n = 0; n < lines && cx.nextLine(); n++) for (const m of line.markers) children.push(m);
+        const to = cx.lineStart + line.text.trimEnd().length;
+        children.push(cx.elt('MathMark', to - 2, to));
+        cx.nextLine();
+        cx.addElement(cx.elt('BlockMath', from, to, children));
+        return true;
+      },
+      endLeaf: (cx, line) => startsMath(line) && mathLines(cx, line) >= 0,
+    },
+  ],
+  parseInline: [
+    {
+      name: 'InlineMath',
+      before: 'Escape',
+      parse(cx, next, pos) {
+        if (next !== 36 /* $ */) return -1;
+        // The character before counts too: a dollar after a letter opens nothing.
+        const from = Math.max(cx.offset, pos - 8);
+        const m = mathAt(cx.slice(from, Math.min(cx.end, pos + MAX_TEX + 5)), pos - from);
+        if (!m) return -1;
+        const end = from + m.end;
+        const mark = m.display ? 2 : 1;
+        return cx.addElement(cx.elt('InlineMath', pos, end, [cx.elt('MathMark', pos, pos + mark), cx.elt('MathMark', end - mark, end)]));
+      },
+    },
+  ],
+};
+
 // `pasteUrl` below replaces the language's own URL paste, which also links inside inline code.
-export const markdownSupport = markdown({ base: markdownLanguage, codeLanguages, extensions: [frontMatter, footnotes], pasteURLAsLink: false });
+export const markdownSupport = markdown({ base: markdownLanguage, codeLanguages, extensions: [frontMatter, footnotes, math], pasteURLAsLink: false });
 reparseNewFrontMatter(markdownSupport.language.parser);
 
 function wrapSel(mark) {
@@ -63,11 +150,11 @@ function wrapSel(mark) {
 }
 
 /* ---------- formatting ---------- */
-const CODE_BLOCKS = new Set(['FencedCode', 'CodeBlock', 'FrontMatter', 'HTMLBlock', 'CommentBlock', 'ProcessingInstructionBlock']);
+const CODE_BLOCKS = new Set(['FencedCode', 'CodeBlock', 'FrontMatter', 'HTMLBlock', 'CommentBlock', 'ProcessingInstructionBlock', 'BlockMath']);
 // Lines that a heading or list marker would break.
 const NO_MARKERS = new Set([...CODE_BLOCKS, 'Table', 'HorizontalRule']);
 const TEXT_BLOCK = /^(Paragraph|Task|TableCell|(ATX|Setext)Heading\d)$/;
-const NOT_IN_LINK = new Set(['HeaderMark', 'TaskMarker', 'Link', 'Image', 'InlineCode', 'Autolink', 'URL', 'HTMLTag', 'FootnoteRef']);
+const NOT_IN_LINK = new Set(['HeaderMark', 'TaskMarker', 'Link', 'Image', 'InlineCode', 'Autolink', 'URL', 'HTMLTag', 'FootnoteRef', 'InlineMath']);
 const PAIRED = new Set(['Emphasis', 'StrongEmphasis', 'Strikethrough']);
 // Quote markers, indent, list marker, task box and heading marker at the start of a line.
 const PREFIX = /^((?:[ \t]{0,3}>[ \t]?)*)([ \t]*)((?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$))?((?<=[ \t])\[[ xX]\](?:[ \t]+|$))?(#{1,6}(?:[ \t]+|$))?/;
