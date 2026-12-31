@@ -42,6 +42,32 @@ export function imageMarkdown(p, docPath) {
   return `![${baseName(p).replace(/\.[^.]+$/, '')}](${ref})`;
 }
 
+// The link target for `text` if all of it is one web or mail address, else null.
+export function linkUrl(text) {
+  const t = text.trim();
+  if (!/^(https?:\/\/|mailto:|www\.)[^\s<>]+$/i.test(t)) return null;
+  const url = /^www\./i.test(t) ? 'https://' + t : t;
+  // Unpaired parentheses would end the target early.
+  let depth = 0;
+  for (const c of url) if ((depth += c === '(' ? 1 : c === ')' ? -1 : 0) < 0) break;
+  return depth ? `<${url}>` : url;
+}
+
+// `text` as the label of a link: a bracket without a partner is escaped.
+export function escapeLabel(text) {
+  const open = [];
+  const lone = new Set();
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\\') i++;
+    else if (text[i] === '[') open.push(i);
+    else if (text[i] === ']' && open.pop() === undefined) lone.add(i);
+  }
+  for (const i of open) lone.add(i);
+  const out = text.split('').map((c, i) => (lone.has(i) ? '\\' + c : c)).join('');
+  // A last backslash would escape the closing bracket.
+  return /(?<!\\)(\\\\)*\\$/.test(out) ? out + '\\' : out;
+}
+
 // The Markdown file that a link in the document at `docPath` points to, or null.
 export function linkedFile(url, docPath) {
   let p = url.replace(/[?#].*$/, '');
