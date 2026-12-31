@@ -2,13 +2,15 @@
 
 import { markdownLanguage } from '@codemirror/lang-markdown';
 import { Text } from '@codemirror/state';
+import { QUOTED_DOLLAR } from './logic.js';
 
 // Backslashes that must survive the stripping below are swapped for private-use stand-ins:
 // an escaped punctuation character (\*), and any backslash inside a code span, where it is literal.
 const STAND_IN = 0x10ff00;
 const stand = (c) => String.fromCodePoint(STAND_IN + c.charCodeAt(0));
 // `$…$` and `$$…$$` as the editor takes them (see `mathAt`). A formula is shown as its source.
-const MATH = String.raw`(?<![A-Za-z0-9$\\])(?:\$\$(?:\\.|[^$\\\n\`])+\$\$|\$(?![\s$])(?:\\.|[^$\\\n\`])+(?<!\s)\$)(?![A-Za-z0-9$])`;
+const UNQUOTED = `(?!${QUOTED_DOLLAR})`;
+const MATH = String.raw`(?<![A-Za-z0-9$\\])${UNQUOTED}(?:\$\$(?:\\.|[^$\\\n\`])+${UNQUOTED}\$\$|\$(?![\s$])(?:\\.|[^$\\\n\`])+(?<!\s)${UNQUOTED}\$)(?![A-Za-z0-9$])`;
 const literal = (s) => s.replace(/[!-~]/g, stand);
 const HIDDEN = new RegExp(String.raw`\\([!-/:-@[-\`{-~])|(?<!\`)(\`+)(?!\`).*?(?<!\`)\2(?!\`)|(${MATH})`, 'g');
 const hide = (line) =>
@@ -32,23 +34,36 @@ export function calloutMarker(doc, quote) {
   return m && { type: m[1].toLowerCase(), from: text.from, to: text.from + m[1].length + 3 };
 }
 
-// Put in front of each callout marker, so that it is still known after the stripping below.
+// Put in front of each callout marker and around each `$$` block, so that they are still known after
+// the stripping below.
 const MARK = '\u{10fe00}';
+const MATH_FROM = '\u{10fe01}';
+const MATH_TO = '\u{10fe02}';
+const MARKS = /[\u{10fe00}-\u{10fe02}]/gu;
 
-// What makes a quote a callout depends on the blocks around it, so ask the parser.
-function markCallouts(src, parser) {
+// What makes a quote a callout, or `$$` a block, depends on the lines around it, so ask the parser.
+function markBlocks(src, parser) {
   const lines = src.split(/\r?\n/);
   const source = lines.join('\n');
-  if (!source.includes('[!')) return source;
+  if (!source.includes('[!') && !source.includes('$$')) return source;
   const doc = Text.of(lines);
   let out = '';
   let done = 0;
-  for (let node = parser.parse(source).topNode.firstChild; node; node = node.nextSibling) {
-    const marker = node.name === 'Blockquote' && calloutMarker(doc, node);
-    if (!marker) continue;
-    out += source.slice(done, marker.from) + MARK;
-    done = marker.from;
-  }
+  const put = (at, mark) => {
+    out += source.slice(done, at) + mark;
+    done = at;
+  };
+  parser.parse(source).iterate({
+    enter: ({ name, from, to, node }) => {
+      if (name === 'BlockMath') {
+        put(from, MATH_FROM);
+        put(to, MATH_TO);
+      } else if (name === 'Blockquote') {
+        const marker = calloutMarker(doc, node);
+        if (marker) put(marker.from, MARK);
+      }
+    },
+  });
   return out + source.slice(done);
 }
 
@@ -87,16 +102,16 @@ const TOKEN = new RegExp(
 
 // The text of headings, body, tables and code in document order,
 // skipping frontmatter, comments, rules and link definitions.
-// `parser` is the editor's, so that the two agree on what is a callout.
+// `parser` is the editor's, so that the two agree on what is a callout and what is a `$$` block.
 export function previewText(src, max = 200, parser = markdownLanguage.parser) {
-  const text = markCallouts(src, parser)
+  const text = markBlocks(src, parser)
     // The same lines the editor takes as front matter (see frontmatter.js).
     .replace(/^---[ \t]*\r?\n(?:[^\n]*\n)*?(---|\.\.\.)[ \t]*\r?(\n|$)/, '')
     .replace(TOKEN, (_, fenced, run, char, literal) => fenced || literal || '');
   const out = [];
   let fence = '';
   let length = 0;
-  // Inside a `$$` block every line is part of the formula.
+  // Inside a `$$` block every line is part of the formula. Only the editor's parser finds one.
   let math = false;
   const add = (s) => {
     out.push(s);
@@ -104,7 +119,7 @@ export function previewText(src, max = 200, parser = markdownLanguage.parser) {
   };
   for (const marked of text.split('\n')) {
     if (length >= max) break;
-    const raw = marked.replace(MARK, '');
+    const raw = marked.replace(MARKS, '');
     const f = /^\s{0,3}(`{3,}|~{3,})/.exec(raw);
     if (fence) {
       if (f && f[1].startsWith(fence)) fence = '';
@@ -113,16 +128,17 @@ export function previewText(src, max = 200, parser = markdownLanguage.parser) {
     }
     if (f) {
       fence = f[1];
-      math = false;
       continue;
     }
-    const body = raw.replace(/^\s*(>\s*)*/, '').trimEnd();
-    if (math || (body.startsWith('$$') && !body.includes('$$', 2))) {
-      math = !!body && !(math && body.endsWith('$$'));
+    const opens = marked.indexOf(MATH_FROM);
+    if (math || opens >= 0) {
+      math = !marked.includes(MATH_TO);
+      // Before the opening dollars there are only quote and list markers.
+      const body = (opens < 0 ? raw.replace(/^\s*(>\s*)*/, '') : marked.slice(opens).replace(MARKS, '')).trim();
       if (body) add(body);
       continue;
     }
-    const callout = raw !== marked && /\[!([a-z]+)\]/i.exec(raw);
+    const callout = marked.includes(MARK) && /\[!([a-z]+)\]/i.exec(raw);
     if (callout) {
       add(calloutLabel(callout[1]) + ':');
       continue;

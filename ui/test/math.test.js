@@ -132,9 +132,34 @@ test('hostile formulas are refused or bounded, and quickly', () => {
   assert.ok(performance.now() - t < 5000);
 });
 
+test('quoted dollar signs stay plain text', () => {
+  for (const s of ['"$" or "$"', "'$' or '$'", '“$” or “$”', '‘$’ or ‘$’', '"$$" or "$$"', 'from "$" to $', '$x or "$"', '| "$" | "$" |\n|---|---|'])
+    assert.deepEqual(parsed(s), [], s);
+  assert.equal(mathAt('"$" or "$"', 1), null);
+  // A formula in quotes, or with quotes inside it, is still one.
+  assert.deepEqual(parsed('"$x$", "$$y$$" and $f\'(x) = "a"$'), ['$x$', '$$y$$', '$f\'(x) = "a"$']);
+  assert.deepEqual(parsed('"$" then $x$'), ['$x$']);
+  // The card strips Markdown from quoted dollars' neighbours, as it does from other prose.
+  assert.equal(previewText('"$" *or* "$"'), '"$" or "$"');
+});
+
+test('after an unclosed $$ line the article card matches the editor', () => {
+  const parser = markdownSupport.language.parser;
+  for (const eol of ['\n', '\r\n']) {
+    const card = (doc) => previewText(doc.replaceAll('\n', eol), 200, parser);
+    assert.equal(card('$$\n> [!NOTE]\n> *body*'), '$$ Note: body');
+    assert.equal(card('$$a\n> [!NOTE]\n\n$$'), '$$a Note: $$');
+    assert.equal(card('> $$\n> *a*\nb $$'), '$$ a b $$');
+    assert.equal(card('> [!TIP]\n> $$\n> *a*\n\n*b*'), 'Tip: $$ a b');
+    assert.equal(card('- $$\n  *a*\n  $$\n\n*b*'), '$$ *a* $$ b');
+    assert.equal(card('> [!TIP]\n> $$\n> - a_1\n> $$\n> *b*'), 'Tip: $$ - a_1 $$ b');
+  }
+});
+
 test('article previews keep a formula as written', () => {
+  const parser = markdownSupport.language.parser;
   assert.equal(previewText('Let $a_1 * b_2*$ and $\\{x\\}$ cost $5.'), 'Let $a_1 * b_2*$ and $\\{x\\}$ cost $5.');
-  assert.equal(previewText('$$\n= x_1\n- y_{2}\n$$\n\n*after*'), '$$ = x_1 - y_{2} $$ after');
+  assert.equal(previewText('$$\n= x_1\n- y_{2}\n$$\n\n*after*', 200, parser), '$$ = x_1 - y_{2} $$ after');
   assert.equal(previewText('| $|x|$ |\n|---|\n$a<b>c$'), '$|x|$ $a<b>c$');
   assert.equal(previewText('$$\nunclosed\n\n*em*'), '$$ unclosed em');
   assert.equal(previewText('`$x$` and $5 *em* $6'), '$x$ and $5 em $6');

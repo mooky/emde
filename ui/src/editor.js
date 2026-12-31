@@ -412,6 +412,9 @@ export const toggleList = (ordered) => (view) => {
   let previous = 0;
   for (const l of lines) {
     const { line, quote, indent, marker, task } = l;
+    // An empty "-" right under the marker of a callout would underline it as a heading.
+    if (!off && !ordered && quote && line.text.slice(quote.length).trim() === '' && line.number > 1 && marksCallout(view.state, view.state.doc.line(line.number - 1)))
+      changes.push({ from: line.from, insert: quote.trimEnd() + '\n' });
     for (let n = previous + 1; previous && n < line.number; n++) if (view.state.doc.line(n).text.trim()) stack = [];
     previous = line.number;
     if (continues(l)) {
