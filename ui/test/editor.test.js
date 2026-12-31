@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { EditorState } from '@codemirror/state';
 import { syntaxTree } from '@codemirror/language';
+import { EditorView } from '@codemirror/view';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 
 // host.js registers its callbacks on `window` when imported.
 globalThis.window = {};
-const { headings, markdownSupport } = await import('../src/editor.js');
+const { baseExtensions, headings, markdownSupport, prefs } = await import('../src/editor.js');
 const { bandOpacity, fitLabels, flat, textOn } = await import('../src/flat.js');
 const { env, imageUrl } = await import('../src/livepreview.js');
 
@@ -137,4 +138,16 @@ test('a chosen treemap fill is drawn solid, so the text color picked for it read
   assert.equal(of('label').fill, '#f5f5f5');
   assert.equal(of('plain')['fill-opacity'], undefined);
   assert.equal(of('plain')['stroke-width'], '1');
+});
+
+test('spell checking follows the setting, in states made before it changed too', () => {
+  const state = EditorState.create({ extensions: baseExtensions({ onChange() {} }) });
+  const spellcheck = () => state.facet(EditorView.contentAttributes).map((a) => (typeof a === 'function' ? a() : a)).find((a) => a.spellcheck)?.spellcheck;
+  assert.equal(spellcheck(), 'true');
+  prefs.spellcheck = false;
+  try {
+    assert.equal(spellcheck(), 'false');
+  } finally {
+    prefs.spellcheck = true;
+  }
 });

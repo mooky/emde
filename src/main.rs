@@ -39,6 +39,8 @@ pub enum UserEvent {
 
 /// What the page's title bar asks of the window.
 pub enum WindowAction {
+    /// The zoom factor of the page.
+    Zoom(f64),
     Minimize,
     ToggleMaximize,
     Close,
@@ -202,6 +204,9 @@ fn main() {
                 .unwrap()
         })
         .with_url(nav::APP_URL)
+        // The page handles the zoom keys and Ctrl+wheel, so that the level can be saved. WebView2's own
+        // zoom would apply them a second time.
+        .with_hotkeys_zoom(false)
         // Links in a document reach the default browser through `open_external`, not by navigating.
         .with_navigation_handler(|url| nav::is_app_page(&url))
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
@@ -293,6 +298,11 @@ fn main() {
                     *flow = ControlFlow::Exit;
                 }
                 UserEvent::Window(a) => match a {
+                    WindowAction::Zoom(factor) => {
+                        if let Err(e) = webview.zoom(factor) {
+                            eprintln!("zoom: {e}");
+                        }
+                    }
                     WindowAction::Minimize => window.set_minimized(true),
                     WindowAction::ToggleMaximize => window.set_maximized(!window.is_maximized()),
                     WindowAction::Close => close = true,

@@ -18,13 +18,14 @@ A small, fast Markdown editor for Windows with live preview. It is a single `emd
 - **Autosave** for files that have a path (can be turned off), with unsaved text recovered and the session restored at the next start.
 - **External changes** are picked up: unmodified tabs reload, and saving over a file that changed on disk asks first.
 - **Themes:** System, Light and Dark.
+- **Reading settings**, from the view menu in the status bar (`Ctrl+,`) and remembered: zoom from 50% to 200% (`Ctrl` with `+`, `-`, `0` or the mouse wheel), line width in the live view (Narrow, Normal, Wide or Full), and spell checking on or off.
 - **Slim title bar** holding the tabs and window buttons, with Windows 11 snap layouts.
 - **Drag and drop** files, folders and images onto the window.
 - **Paste images** (PNG, JPEG, GIF, WebP or BMP, up to 32 MB) into a saved document. Each is saved under a new name in the `assets` folder beside the document if there is one, else beside the document, and linked.
 
 ### Diagram themes
 
-A diagram follows the app's light or dark theme and is drawn flat, in black and white. The theme menu in the status bar can switch all diagrams to **Hand drawn**, and the choice is remembered. A single diagram can ask for that style with `look: handDrawn`, or for the flat one with `look: classic`.
+A diagram follows the app's light or dark theme and is drawn flat, in black and white. The view menu in the status bar can switch all diagrams to **Hand drawn**, and the choice is remembered. A single diagram can ask for that style with `look: handDrawn`, or for the flat one with `look: classic`.
 
 Name a `theme` or set `themeVariables` and it is drawn in those colours instead, on the theme's own background, whichever diagram option is chosen. It then looks the same in light and dark mode.
 
@@ -92,6 +93,9 @@ The themes are `default`, `base`, `dark`, `forest`, `neutral`, `neo`, `neo-dark`
 | `Ctrl+/` | Toggle source mode |
 | `Ctrl+Shift+L` | Toggle sidebar |
 | `Ctrl+Shift+D` | Cycle theme |
+| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / reset |
+| `Ctrl+Wheel` | Zoom |
+| `Ctrl+,` | View settings: theme, line width, zoom, spelling |
 | `Ctrl+Click` | Follow a link |
 | `F6` / `Shift+F6` | Move between the top bar, sidebar and editor |
 
