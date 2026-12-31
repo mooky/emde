@@ -75,18 +75,22 @@ function chosenFill(group) {
   return '';
 }
 
-// merman sizes HTML labels (kanban) a little narrower than the font draws them. Each box gets a bit
-// more width and still clips, so nothing in a label can draw far outside its place.
-export function widenLabels(svg) {
-  if (svg.getAttribute('aria-roledescription') !== 'kanban') return;
-  for (const box of svg.querySelectorAll('foreignObject')) {
-    const width = Number(box.getAttribute('width')) || 0;
-    if (!width) continue;
-    const extra = Math.min(width * 0.25 + 4, 32);
-    box.setAttribute('width', String(width + extra));
-    // Column titles are centered, so they grow on both sides.
-    if (box.closest('.cluster-label')) box.setAttribute('x', String((Number(box.getAttribute('x')) || 0) - extra / 2));
+// The labels the host wrote in place of HTML know the room merman sized for them. A row the font
+// draws wider is narrowed to fit. False while the diagram is not laid out, so nothing can be measured.
+export function fitLabels(svg) {
+  let measured = true;
+  for (const text of svg.querySelectorAll('text[data-width]')) {
+    const room = Number(text.getAttribute('data-width'));
+    for (const row of text.querySelectorAll('tspan')) {
+      const length = row.getComputedTextLength();
+      if (!length) measured = false;
+      else if (room && length > room) {
+        row.setAttribute('textLength', String(room));
+        row.setAttribute('lengthAdjust', 'spacingAndGlyphs');
+      }
+    }
   }
+  return measured;
 }
 
 const hex = (color) => {
@@ -136,6 +140,8 @@ const TYPES = {
       else if (hex(e.style.fill) === '#ffffff') force(e, { fill: paper });
       if (hex(e.style.stroke) === '#ffffff') force(e, { stroke: paper });
     });
+    // The icon is solid ink, so text on it is paper.
+    each('.icon-text, .icon-text tspan', (e) => force(e, { fill: paper }));
   },
   packet(each, { ink, paper }) {
     each('.packetBlock', (e) => force(e, { fill: paper, stroke: ink }));
