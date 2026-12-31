@@ -411,6 +411,7 @@ mod tests {
         for p in &paths {
             assert!(rename(root, p, "z").is_err(), "{p}");
             assert!(delete(root, p).is_err(), "{p}");
+            assert!(reveal(root, p).is_err(), "{p}");
             assert!(create(root, p, "z", false).is_err(), "{p}");
         }
         // The junction itself is left alone too, and nothing is made through it.
