@@ -102,12 +102,15 @@ export function inTurn(run) {
   return turn;
 }
 
-// An open dialog makes the app behind it inert: nothing there can take keyboard focus, so typing cannot
-// reach the document. Returns what undoes that.
-export function holdBehind(app) {
-  app.inert = true;
+// What an open dialog makes inert, so that nothing there can take keyboard focus and typing cannot reach
+// the document. The window buttons stay usable, so they must not be inside any of these.
+export const BEHIND_DIALOG = ['brand', 'tabbar', 'body'];
+
+// Returns what undoes it.
+export function holdBehind(parts) {
+  for (const p of parts) p.inert = true;
   return () => {
-    app.inert = false;
+    for (const p of parts) p.inert = false;
   };
 }
 

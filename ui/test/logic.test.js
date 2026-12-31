@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { EditorState, Text } from '@codemirror/state';
 import {
   IMG_RE, MD_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
   restoreTabs, sessionData, tabIsDirty, tabScrollStep,
-  closeFromStrip, holdBehind, tabCloser, tabMouseDown, inTurn, tabSettler, openDoc, diskAction, unsaved,
+  closeFromStrip, holdBehind, BEHIND_DIALOG, tabCloser, tabMouseDown, inTurn, tabSettler, openDoc, diskAction, unsaved,
 } from '../src/logic.js';
 
 test('path helpers', () => {
@@ -275,11 +276,28 @@ test('text restored into an untitled tab keeps its line endings, and the refusal
 });
 
 test('the app behind a dialog is inert until the dialog closes', () => {
-  const app = { inert: false };
-  const release = holdBehind(app);
-  assert.equal(app.inert, true);
+  const parts = [{ inert: false }, { inert: false }];
+  const release = holdBehind(parts);
+  assert.deepEqual(parts.map((p) => p.inert), [true, true]);
   release();
-  assert.equal(app.inert, false);
+  assert.deepEqual(parts.map((p) => p.inert), [false, false]);
+});
+
+test('a dialog holds the document and tabs but leaves the window buttons usable', () => {
+  const html = readFileSync(new URL('../src/index.html', import.meta.url), 'utf8');
+  const open = []; // the ids of the elements around the current tag
+  const held = new Map(); // id -> whether it is inside something a dialog makes inert
+  for (const [, close, name, attrs] of html.matchAll(/<(\/?)(div|header|aside|main|button)\b([^>]*)>/g)) {
+    if (close) {
+      open.pop();
+      continue;
+    }
+    const id = attrs.match(/\bid="([^"]+)"/)?.[1];
+    open.push(id);
+    if (id) held.set(id, open.some((x) => BEHIND_DIALOG.includes(x)));
+  }
+  for (const id of ['win-min', 'win-max', 'win-close']) assert.equal(held.get(id), false, id);
+  for (const id of ['side-toggle', 'new-tab', 'tabs', 'editor', 'theme-btn']) assert.equal(held.get(id), true, id);
 });
 
 test('a byte order mark is restored from disk, or from the session when the file is gone', async () => {

@@ -6,7 +6,7 @@ import { env, refreshFx, revealFx, revealed, sourceMode } from './livepreview.js
 import { previewText } from './preview.js';
 import {
   IMG_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
-  restoreTabs, sessionData, tabScrollStep, tabMouseDown, closeFromStrip, tabCloser, inTurn, tabSettler, openDoc, unsaved, diskAction, holdBehind,
+  restoreTabs, sessionData, tabScrollStep, tabMouseDown, closeFromStrip, tabCloser, inTurn, tabSettler, openDoc, unsaved, diskAction, holdBehind, BEHIND_DIALOG,
 } from './logic.js';
 import { call, onHost, send } from './host.js';
 import { onLinkClick } from './links.js';
@@ -55,7 +55,7 @@ function ask(text, buttons) {
     const box = el('div', 'box');
     box.append(el('p', null, text));
     const row = el('div', 'row');
-    const release = holdBehind($('app'));
+    const release = holdBehind(BEHIND_DIALOG.map($));
     const done = (i) => {
       dismiss = null;
       m.hidden = true;
