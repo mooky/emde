@@ -488,3 +488,151 @@ export function wheelZoom(carry, delta) {
 // The widest a line of the live view gets, in CSS pixels; `full` has no limit.
 export const LINE_WIDTHS = { narrow: 600, normal: 764, wide: 1000, full: 0 };
 export const readLineWidth = (saved) => (Object.hasOwn(LINE_WIDTHS, saved) ? saved : 'normal');
+
+/* ---------- diagram export ---------- */
+// A copied or saved diagram is written anew from an allow-list: nothing of the rendered SVG goes
+// through unless it is named here. Styles are read as computed, so no stylesheet, `style` attribute,
+// class or CSS variable is needed, and no script, handler or link can come along.
+const SVG_ELEMENTS = new Set(
+  ('svg g a switch path rect circle ellipse line polyline polygon text tspan textPath title desc defs marker symbol use ' +
+    'clipPath mask pattern linearGradient radialGradient stop filter feDropShadow feGaussianBlur feOffset feMerge ' +
+    'feMergeNode feFlood feComposite feColorMatrix feBlend').split(' '),
+);
+const SVG_GEOMETRY = (
+  'viewBox preserveAspectRatio x y x1 y1 x2 y2 cx cy r rx ry fx fy width height d points transform dx dy rotate ' +
+  'textLength lengthAdjust startOffset refX refY markerWidth markerHeight markerUnits orient offset gradientUnits ' +
+  'gradientTransform spreadMethod patternUnits patternContentUnits patternTransform clipPathUnits maskUnits ' +
+  'maskContentUnits filterUnits primitiveUnits stdDeviation in in2 result mode operator values type k1 k2 k3 k4'
+).split(' ');
+// Numbers, path commands and keywords. No colon, slash or quote, so never an address or a path.
+const PLAIN_VALUE = /^[-+.,%() \t\r\nA-Za-z0-9]*$/;
+
+// [property, initial value] for those a child takes from its parent.
+const INHERITED = [
+  ['fill', 'rgb(0, 0, 0)'], ['fill-opacity', '1'], ['fill-rule', 'nonzero'], ['stroke', 'none'], ['stroke-width', '1px'],
+  ['stroke-opacity', '1'], ['stroke-dasharray', 'none'], ['stroke-dashoffset', '0px'], ['stroke-linecap', 'butt'],
+  ['stroke-linejoin', 'miter'], ['stroke-miterlimit', '4'], ['marker-start', 'none'], ['marker-mid', 'none'],
+  ['marker-end', 'none'], ['font-family', ''], ['font-size', ''], ['font-weight', '400'], ['font-style', 'normal'],
+  ['text-anchor', 'start'], ['dominant-baseline', 'auto'], ['letter-spacing', 'normal'], ['word-spacing', '0px'],
+  ['paint-order', 'normal'], ['visibility', 'visible'],
+];
+const OWN = [
+  ['opacity', '1'], ['clip-path', 'none'], ['mask', 'none'], ['filter', 'none'], ['stop-color', 'rgb(0, 0, 0)'],
+  ['stop-opacity', '1'], ['flood-color', 'rgb(0, 0, 0)'], ['flood-opacity', '1'], ['alignment-baseline', 'auto'],
+  ['baseline-shift', '0px'], ['vector-effect', 'none'],
+];
+
+const URL_REF = /^url\(\s*(["']?)#([^"')]+)\1\s*\)/;
+const XML_INVALID = /[^\t\n\r\u{20}-\u{D7FF}\u{E000}-\u{FFFD}\u{10000}-\u{10FFFF}]/gu;
+const xml = (s) => String(s).replace(XML_INVALID, '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+// A computed value as it may be written, or null.
+function styleValue(prop, value, ids) {
+  const ref = URL_REF.exec(value);
+  if (ref) return ids.has(ref[2]) ? `url(#${ids.get(ref[2])})` : null;
+  if (/url\s*\(|[\\<>{};@]/i.test(value)) return null;
+  if (prop === 'font-family' && !/^[-\w ,"']*$/.test(value)) return 'sans-serif';
+  return value;
+}
+
+const elementsOf = (node) => [...node.childNodes].filter((c) => c.nodeType === 1 && SVG_ELEMENTS.has(c.localName));
+const localHref = (e) => /^#(.+)$/.exec(e.getAttribute('href') ?? e.getAttribute('xlink:href') ?? '')?.[1];
+const FOLLOWS_HREF = new Set(['use', 'textPath', 'linearGradient', 'radialGradient', 'pattern']);
+
+// New names for the ids something refers to. Other ids are dropped: they can hold label text.
+function referencedIds(root, styleOf) {
+  const wanted = new Set();
+  const present = new Set();
+  const walk = (e) => {
+    const id = e.getAttribute('id');
+    if (id) present.add(id);
+    const style = styleOf(e);
+    for (const prop of ['fill', 'stroke', 'marker-start', 'marker-mid', 'marker-end', 'clip-path', 'mask', 'filter']) {
+      const ref = URL_REF.exec(style.getPropertyValue(prop));
+      if (ref) wanted.add(ref[2]);
+    }
+    if (FOLLOWS_HREF.has(e.localName) && localHref(e)) wanted.add(localHref(e));
+    elementsOf(e).forEach(walk);
+  };
+  walk(root);
+  return new Map([...wanted].filter((id) => present.has(id)).map((id, i) => [id, `e${i + 1}`]));
+}
+
+function writeElement(e, styleOf, ids, parent, isRoot) {
+  // A link is only its contents.
+  const name = e.localName === 'a' ? 'g' : e.localName;
+  const style = styleOf(e);
+  const attrs = [];
+  const set = (k, v) => attrs.push(` ${k}="${xml(v)}"`);
+  const id = ids.get(e.getAttribute('id'));
+  if (id) set('id', id);
+  if (!isRoot) {
+    for (const k of SVG_GEOMETRY) {
+      const v = e.getAttribute(k);
+      if (v != null && PLAIN_VALUE.test(v)) set(k, v);
+    }
+  }
+  if (FOLLOWS_HREF.has(name) && ids.has(localHref(e))) set('href', '#' + ids.get(localHref(e)));
+  const inherited = {};
+  for (const [prop, initial] of INHERITED) {
+    const value = style.getPropertyValue(prop) || initial;
+    inherited[prop] = value;
+    if (value === (parent[prop] ?? initial)) continue;
+    const safe = styleValue(prop, value, ids);
+    if (safe != null) set(prop, safe);
+  }
+  for (const [prop, initial] of OWN) {
+    const value = style.getPropertyValue(prop) || initial;
+    const safe = value !== initial && styleValue(prop, value, ids);
+    if (safe) set(prop, safe);
+  }
+  if (style.getPropertyValue('display') === 'none') set('display', 'none');
+  const decoration = style.getPropertyValue('text-decoration-line');
+  if (decoration && decoration !== 'none' && PLAIN_VALUE.test(decoration)) set('text-decoration', decoration);
+  if ((name === 'marker' || (name === 'svg' && !isRoot)) && style.getPropertyValue('overflow') === 'visible') set('overflow', 'visible');
+  const blend = style.getPropertyValue('mix-blend-mode');
+  if (/^[a-z-]+$/.test(blend) && blend !== 'normal') set('style', `mix-blend-mode:${blend}`);
+
+  const textual = ['text', 'tspan', 'textPath', 'title', 'desc'].includes(name);
+  let body = '';
+  for (const c of e.childNodes) {
+    if (c.nodeType === 3) body += textual ? xml(c.nodeValue) : '';
+    else if (c.nodeType === 1 && SVG_ELEMENTS.has(c.localName)) {
+      const child = writeElement(c, styleOf, ids, inherited, false);
+      body += `<${child.name}${child.attrs}${child.body ? `>${child.body}</${child.name}>` : '/>'}`;
+    }
+  }
+  return { name, attrs: attrs.join(''), body };
+}
+
+const EXPORT_PAD = 10;
+const num = (n) => Math.round(n * 1000) / 1000;
+
+// The rendered diagram `root` as a file of its own, on `background`. `styleOf` gives an element's
+// computed style; `font` is the Virgil font in base64, embedded only if the diagram uses it.
+export function exportSvg(root, styleOf, { background, font = '' }) {
+  const box = (root.getAttribute('viewBox') ?? '').trim().split(/[\s,]+/).map(Number);
+  if (box.length !== 4 || !box.every(Number.isFinite) || box[2] <= 0 || box[3] <= 0) throw new Error('the diagram has no size');
+  const [x, y, width, height] = [box[0] - EXPORT_PAD, box[1] - EXPORT_PAD, box[2] + 2 * EXPORT_PAD, box[3] + 2 * EXPORT_PAD].map(num);
+  const ids = referencedIds(root, styleOf);
+  const svg = writeElement(root, styleOf, ids, {}, true);
+  const face =
+    /font-family="[^"]*Virgil/.test(`${svg.attrs}${svg.body}`) && /^[A-Za-z0-9+/]+=*$/.test(font)
+      ? `<style>@font-face{font-family:'Virgil';src:url(data:font/woff2;base64,${font}) format('woff2')}</style>`
+      : '';
+  const paper = `<rect x="${x}" y="${y}" width="${width}" height="${height}" fill="${xml(background)}" stroke="none"/>`;
+  // On screen a diagram blends only with itself (sankey links multiply), not with the paper.
+  return {
+    width,
+    height,
+    svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${x} ${y} ${width} ${height}" width="${width}" height="${height}"${svg.attrs}>${face}${paper}<g style="isolation:isolate">${svg.body}</g></svg>`,
+  };
+}
+
+// The pixels of a copied PNG: twice the diagram's size, less where that would be very large.
+export const PNG_SIDE = 8192;
+export const PNG_AREA = 16_000_000;
+export function pngSize(width, height) {
+  const scale = Math.min(2, PNG_SIDE / width, PNG_SIDE / height, Math.sqrt(PNG_AREA / (width * height)));
+  return { width: Math.max(1, Math.floor(width * scale)), height: Math.max(1, Math.floor(height * scale)) };
+}

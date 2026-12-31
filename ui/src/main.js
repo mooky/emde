@@ -2,12 +2,12 @@ import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { ensureSyntaxTree, syntaxTreeAvailable } from '@codemirror/language';
 import { baseExtensions, headings, modeComp, prefs } from './editor.js';
-import { env, refreshFx, revealFx, revealed, sourceMode } from './livepreview.js';
+import { diagramActions, diagramAt, diagramFile, env, refreshFx, revealFx, revealed, sourceMode } from './livepreview.js';
 import { previewText } from './preview.js';
 import {
   IMG_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, normPath, openCaret,
   restoreTabs, sessionData, movedPath, holdTurns, addRecent, dropRecent, readRecent, quickItems, filterQuick, locate, MAX_IMAGE, toBase64, tabScrollStep, tabMouseDown, closeFromStrip, tabCloser, inTurn, tabSettler, openDoc, unsaved, diskAction, holdBehind, BEHIND_DIALOG, searchRunner, searchNote, matchRange,
-  LINE_WIDTHS, readLineWidth, readZoom, stepZoom, wheelZoom, zoomKey,
+  LINE_WIDTHS, readLineWidth, readZoom, stepZoom, wheelZoom, zoomKey, pngSize,
 } from './logic.js';
 import { call, onHost, send } from './host.js';
 import { findDefinition, findFootnote, findHeading, linkTarget, onLinkClick } from './links.js';
@@ -57,6 +57,7 @@ let dismiss; // answers the open dialog as cancelled
 // is how much of it starts out selected.
 function ask(text, buttons, field) {
   dismiss?.();
+  $('diagram-menu')?.hidePopover();
   closeQuick(false);
   closeSearch(false);
   return new Promise((resolve) => {
@@ -890,6 +891,102 @@ function initThemeMenu() {
   menuKeys(menu);
 }
 
+/* ---------- diagram copy and save ---------- */
+let diagramTarget = ''; // the source the open diagram menu acts on
+let exporting = false;
+let noteTimer = 0;
+
+function note(text) {
+  clearTimeout(noteTimer);
+  $('st-note').textContent = text;
+  noteTimer = setTimeout(() => ($('st-note').textContent = ''), 4000);
+}
+
+async function pngBlob({ svg, width, height }) {
+  const img = new Image();
+  const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+  try {
+    img.src = url;
+    await img.decode();
+    const size = pngSize(width, height);
+    const canvas = document.createElement('canvas');
+    Object.assign(canvas, size);
+    canvas.getContext('2d').drawImage(img, 0, 0, size.width, size.height);
+    return await new Promise((res, rej) => canvas.toBlob((b) => (b ? res(b) : rej(new Error('the image could not be made'))), 'image/png'));
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function runDiagram(src, kind) {
+  if (exporting) return; // one save dialog at a time
+  exporting = true;
+  const doc = S.active.path || '';
+  try {
+    if (kind === 'png') {
+      // The item takes the picture as a promise, so the click still counts when it is ready.
+      const png = diagramFile(src).then(pngBlob);
+      png.catch(() => {});
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]).catch((e) => png.then(() => Promise.reject(e)));
+      note('Diagram copied');
+    } else {
+      const { svg } = await diagramFile(src);
+      const r = await call('save_svg', { doc, svg });
+      if (!r.ok) throw new Error(r.error);
+      if (r.saved) note('Diagram saved');
+    }
+  } catch (e) {
+    report(`Could not ${kind === 'png' ? 'copy' : 'save'} the diagram: ${e.message}.`);
+  } finally {
+    exporting = false;
+  }
+}
+
+function showDiagramMenu(src, x, y) {
+  const menu = $('diagram-menu');
+  diagramTarget = src;
+  menu.hidePopover();
+  menu.showPopover();
+  const r = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(4, Math.min(x, innerWidth - r.width - 4))}px`;
+  menu.style.top = `${Math.max(4, Math.min(y, innerHeight - r.height - 4))}px`;
+  menu.querySelector('button').focus();
+}
+
+function openDiagramMenu() {
+  const d = diagramAt(view);
+  if (d) showDiagramMenu(d.src, d.at.x, d.at.y);
+  else note('No diagram here');
+}
+
+function initDiagramActions() {
+  const status = el('span');
+  status.id = 'st-note';
+  status.setAttribute('role', 'status');
+  $('st-right').before(status);
+  const menu = el('div');
+  menu.id = 'diagram-menu';
+  menu.popover = 'auto';
+  menu.setAttribute('role', 'menu');
+  menu.setAttribute('aria-label', 'Diagram');
+  for (const [kind, label] of [['png', 'Copy diagram as PNG'], ['svg', 'Save diagram as SVG…']]) {
+    const b = el('button', null, label);
+    b.type = 'button';
+    b.tabIndex = -1;
+    b.setAttribute('role', 'menuitem');
+    b.onclick = () => {
+      menu.hidePopover();
+      runDiagram(diagramTarget, kind);
+    };
+    menu.append(b);
+  }
+  menu.oncontextmenu = (e) => e.preventDefault();
+  menuKeys(menu);
+  document.body.append(menu);
+  diagramActions.run = runDiagram;
+  diagramActions.menu = showDiagramMenu;
+}
+
 /* ---------- file actions ---------- */
 let menuAt = null; // what the open file menu acts on
 
@@ -1300,7 +1397,7 @@ function remember(path, dir = false) {
 }
 
 function openQuick() {
-  for (const id of ['theme', 'file-menu']) $(id).hidePopover();
+  for (const id of ['theme', 'file-menu', 'diagram-menu']) $(id).hidePopover();
   quick = { items: [], shown: [], at: 0, back: document.activeElement, release: holdBehind(BEHIND_DIALOG.map($)) };
   $('quick-input').value = '';
   $('quick').hidden = false;
@@ -1431,7 +1528,7 @@ const searcher = searchRunner({
 });
 
 function openSearch() {
-  for (const id of ['theme', 'file-menu']) $(id).hidePopover();
+  for (const id of ['theme', 'file-menu', 'diagram-menu']) $(id).hidePopover();
   search = { rows: [], at: 0, back: document.activeElement, release: holdBehind(BEHIND_DIALOG.map($)) };
   $('search').hidden = false;
   const input = $('search-input');
@@ -1718,6 +1815,7 @@ async function init() {
   initThemeMenu();
   initZoomWheel();
   initFileActions();
+  initDiagramActions();
   initQuick();
   initSearch();
 
@@ -1811,6 +1909,7 @@ function onKey(e) {
   else if (lk === 'o') doOpen();
   else if (lk === 's' && e.shiftKey) saveTab(S.active, { as: true });
   else if (lk === 's') saveTab(S.active);
+  else if (lk === 'e' && e.shiftKey) openDiagramMenu();
   else if (lk === 'n') newTab();
   else if (lk === 'w') closeTab(S.active);
   else if (lk === '/') toggleSource();

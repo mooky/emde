@@ -117,10 +117,10 @@ body.nosidebar #sidebar { display: none; }
 #theme button[aria-checked="true"]::before { content: "✓"; position: absolute; left: 7px; }
 #theme .label { margin-top: 4px; padding: 5px 8px 2px; border-top: 1px solid var(--border); font-size: 11px; color: var(--faint); }
 
-#file-menu { position: fixed; inset: auto; margin: 0; padding: 4px; min-width: 170px; background: var(--card); color: var(--fg); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 4px 14px rgba(0,0,0,.2); }
-#file-menu button { display: flex; justify-content: space-between; gap: 16px; width: 100%; text-align: left; border: none; background: transparent; font-size: 12px; padding: 4px 10px; }
+#file-menu, #diagram-menu { position: fixed; inset: auto; margin: 0; padding: 4px; min-width: 170px; background: var(--card); color: var(--fg); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 4px 14px rgba(0,0,0,.2); }
+#file-menu button, #diagram-menu button { display: flex; justify-content: space-between; gap: 16px; width: 100%; text-align: left; border: none; background: transparent; font-size: 12px; padding: 4px 10px; }
 #file-menu button[hidden] { display: none; }
-#file-menu button:hover, #file-menu button:focus-visible { background: var(--hover); }
+#file-menu button:hover, #file-menu button:focus-visible, #diagram-menu button:hover, #diagram-menu button:focus-visible { background: var(--hover); }
 #file-menu kbd { font: inherit; color: var(--faint); }
 
 #modal { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: flex; align-items: center; justify-content: center; z-index: 10; }
@@ -256,6 +256,14 @@ body.nosidebar #sidebar { display: none; }
 @font-face { font-family: 'Virgil'; src: url('/virgil.woff2') format('woff2'); font-display: swap; }
 .cm-mmd svg.sketch, .cm-mmd svg.sketch :is(text, tspan) { font-family: 'Virgil', 'Segoe UI', sans-serif !important; }
 @media (prefers-color-scheme: dark) { .cm-mmd svg.sketch .sk-hatch { opacity: .6; } }
+/* Copy and save, on hover and while one of them has the focus. */
+.cm-mmd:not(.err) { position: relative; }
+.cm-mmd-tools { position: absolute; top: 6px; right: 6px; display: flex; gap: 4px; opacity: 0; font-family: var(--ui); }
+.cm-mmd:hover .cm-mmd-tools, .cm-mmd-tools:focus-within { opacity: 1; }
+.cm-mmd-tools button { font-size: 11px; padding: 1px 8px; color: var(--fg); background: var(--card); cursor: pointer; }
+.cm-mmd-tools button:hover { background: var(--hover); }
+/* Where a diagram is drawn to be copied or saved: out of sight, and free of the editor's zoom and width. */
+.cm-mmd.cm-mmd-export { position: fixed; left: -100000px; top: 0; width: 2000px; font: 16px/1.65 var(--ui); }
 .cm-mmd-wait, .cm-mmd-err { color: var(--muted); font-size: 13px; padding: 10px; }
 .cm-mmd.err { background: var(--code-bg); border-radius: 6px; justify-content: flex-start; }
 .cm-mmd-err { color: #cf222e; white-space: pre-wrap; font-family: var(--mono); }
