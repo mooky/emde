@@ -1,3 +1,5 @@
+@import '../../node_modules/katex/dist/katex.min.css';
+
 /* --code-bg is translucent: the selection is drawn behind the text and has to show through. */
 :root {
   --bg: #ffffff; --fg: #1f2328; --muted: #6b7077; --faint: #6f747b; --border: #dcdcdf; --accent: #0969da;
@@ -267,6 +269,16 @@ body.nosidebar #sidebar { display: none; }
 .cm-mmd-wait, .cm-mmd-err { color: var(--muted); font-size: 13px; padding: 10px; }
 .cm-mmd.err { background: var(--code-bg); border-radius: 6px; justify-content: flex-start; }
 .cm-mmd-err { color: #cf222e; white-space: pre-wrap; font-family: var(--mono); }
+
+/* math: a formula cannot paint outside its own box, however it moves its parts. */
+/* A list line's hanging indent would otherwise be inherited. */
+.cm-math { display: inline-block; text-indent: 0; max-width: 100%; vertical-align: baseline; overflow: clip; overflow-clip-margin: 6px; }
+.cm-math-display { display: block; text-align: center; overflow: auto hidden; padding: .4em 0; }
+.cm-math .katex-display { margin: 0; }
+.cm-mathblock { cursor: text; }
+.cm-mathblock-in { display: inline-block; width: 100%; vertical-align: top; text-indent: 0; }
+.cm-math-err { color: var(--caution); font-family: var(--mono); font-size: .9em; white-space: pre-wrap; overflow-wrap: anywhere; text-align: left; background: var(--code-bg); border-radius: 3px; }
+.cm-live .cm-math-src { font-family: var(--mono); font-size: .9em; }
 
 /* search panel */
 .cm-panels { background: var(--side-bg); color: var(--fg); border-color: var(--border); }

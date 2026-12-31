@@ -10,6 +10,7 @@ A small, fast Markdown editor for Windows with live preview. It is a single `emd
 
 - **Live preview.** Markdown markup is hidden except where you are editing. Headings, emphasis, links, task lists, tables, images and fenced code are rendered in place. `Ctrl+/` switches to source mode.
 - **Table editing.** In a table `Tab` and `Shift+Tab` move from cell to cell, adding a row after the last one, and [shortcuts](#keyboard-shortcuts) add, remove and align columns and line up the pipes. A table that could be read two ways is left as it is: one with a pipe inside inline code that is not written `\|`, a row with more cells than the header or with no pipe at all, or quote markers that differ between its lines.
+- **Math.** `$…$` and `$$…$$` are typeset with KaTeX, offline; a formula it cannot typeset shows its source. A dollar next to a letter or digit on the outside, or a space on the inside, is plain text, so `$5 and $10` stays as written. A formula on more than one line needs `$$` at the start of a line and at the end of one, with no blank line between. Commands that link or load something (`\href`, `\url`, `\includegraphics`, `\html…`), macro definitions (`\def`, `\newcommand` and the like) and formulas over 5000 characters, or ones that would draw something very large, are not typeset.
 - **Mermaid diagrams**, rendered natively in flat black and white, hand drawn, or in [theme colours](#diagram-themes).
 - **Tabs and one window.** Opening another file while emde is running adds a tab to the existing window.
 - **Sidebar** with a file tree, an article list with previews (sort by name or modified date) and a document outline.
@@ -194,6 +195,8 @@ Third-party notices:
 
 - [Virgil font](licenses/Virgil-OFL.txt), SIL Open Font License 1.1
 - [Rough.js](licenses/roughjs-MIT.txt), MIT License
+- [KaTeX](licenses/KaTeX-MIT.txt), MIT License
+- [KaTeX fonts](licenses/KaTeX-fonts-OFL.txt), SIL Open Font License 1.1
 - [WebView2 SDK](prototypes/B-webview2/third_party/webview2/LICENSE.txt), used only by the prototypes
 
 Other dependencies are listed in [Cargo.toml](Cargo.toml) and [package.json](package.json) and keep their own licenses. Each release includes `THIRD-PARTY-NOTICES.txt` with all of their license texts.

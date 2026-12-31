@@ -4,9 +4,13 @@
 // an escaped punctuation character (\*), and any backslash inside a code span, where it is literal.
 const STAND_IN = 0x10ff00;
 const stand = (c) => String.fromCodePoint(STAND_IN + c.charCodeAt(0));
+// `$…$` and `$$…$$` as the editor takes them (see `mathAt`). A formula is shown as its source.
+const MATH = String.raw`(?<![A-Za-z0-9$\\])(?:\$\$(?:\\.|[^$\\\n\`])+\$\$|\$(?![\s$])(?:\\.|[^$\\\n\`])+(?<!\s)\$)(?![A-Za-z0-9$])`;
+const literal = (s) => s.replace(/[!-~]/g, stand);
+const HIDDEN = new RegExp(String.raw`\\([!-/:-@[-\`{-~])|(?<!\`)(\`+)(?!\`).*?(?<!\`)\2(?!\`)|(${MATH})`, 'g');
 const hide = (line) =>
-  line.replace(/\\([!-/:-@[-`{-~])|(?<!`)(`+)(?!`).*?(?<!`)\2(?!`)/g, (m, escaped) =>
-    escaped ? stand(escaped) : m.replaceAll('\\', stand('\\')),
+  line.replace(HIDDEN, (m, escaped, ticks, math) =>
+    escaped ? stand(escaped) : math ? literal(m) : m.replaceAll('\\', stand('\\')),
   );
 const show = (s) => s.replace(/[\u{10ff21}-\u{10ff7e}]/gu, (c) => String.fromCharCode(c.codePointAt(0) - STAND_IN));
 
@@ -40,7 +44,7 @@ const TOKEN = new RegExp(
   [
     '(^ {0,3}(([`~])\\3{2,})[^]*?(?:^ {0,3}\\2\\3*[ \\t]*$|(?![^])))',
     // A backtick run without a matching one is taken on its own, as literal text.
-    `(\\\\[^\\n]|(\`+)(?:(?:[^\\n]|${SOFT})*?(?<!\`)\\5(?!\`))?)`,
+    `(\\\\[^\\n]|(\`+)(?:(?:[^\\n]|${SOFT})*?(?<!\`)\\5(?!\`))?|${MATH})`,
     '<!--[^]*?(?:-->|(?![^]))',
     `</?(?:${NAMES})(?![\\w-])(?:\\s+[\\w:-]+(?:\\s*=\\s*(?:"[^"]*"|'[^']*'|[^\\s"'=<>\`]+))?)*\\s*/?>`,
   ].join('|'),
@@ -57,6 +61,8 @@ export function previewText(src, max = 200) {
   const out = [];
   let fence = '';
   let length = 0;
+  // Inside a `$$` block every line is part of the formula.
+  let math = false;
   // Only the first line of a quote can make it a callout.
   let quoted = false;
   const add = (s) => {
@@ -75,6 +81,13 @@ export function previewText(src, max = 200) {
     }
     if (f) {
       fence = f[1];
+      math = false;
+      continue;
+    }
+    const body = raw.replace(/^\s*(>\s*)*/, '').trimEnd();
+    if (math || (body.startsWith('$$') && !body.includes('$$', 2))) {
+      math = !!body && !(math && body.endsWith('$$'));
+      if (body) add(body);
       continue;
     }
     const quote = opens && /^ {0,3}>[ \t]?/.exec(raw);

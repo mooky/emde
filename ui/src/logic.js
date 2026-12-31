@@ -1,4 +1,5 @@
 // Pure logic used by main.js: no DOM, editor or native calls, so it can be unit tested.
+import katex from 'katex';
 
 export const MD_RE = /\.(md|markdown|mdown|mkd|txt)$/i;
 export const IMG_RE = /\.(png|jpe?g|gif|webp|bmp|svg|avif|ico)$/i;
@@ -705,4 +706,59 @@ export function formatTable(rows, aligns) {
   });
   lines.splice(1, 0, `| ${delimiter.join(' | ')} |`);
   return { lines, at };
+}
+
+/* ---------- math ---------- */
+// The longest formula that is typeset; anything longer stays text.
+export const MAX_TEX = 5000;
+// The most HTML one formula may become: a matrix of some hundred cells. More of it stalls the layout.
+export const MAX_MATH_HTML = 400_000;
+
+const WORD = /[A-Za-z0-9$]/;
+
+// The `$…$` or `$$…$$` formula starting at `pos` of `text`, on one line: { end, tex, display }, or null.
+// A dollar next to a letter or digit on the outside, or a space on the inside, does not delimit one,
+// so that "$5 and $10" stays prose.
+export function mathAt(text, pos) {
+  if (text[pos] !== '$' || WORD.test(text[pos - 1] ?? '')) return null;
+  let slashes = 0;
+  while (text[pos - 1 - slashes] === '\\') slashes++;
+  if (slashes % 2) return null;
+  const mark = text[pos + 1] === '$' ? 2 : 1;
+  const start = pos + mark;
+  if (mark === 1 && /^\s?$/.test(text[start] ?? '')) return null;
+  for (let i = start; i < text.length && i - start <= MAX_TEX; i++) {
+    const c = text[i];
+    if (c === '\\') i++;
+    else if (c === '\n' || c === '`') return null;
+    else if (c === '$') {
+      // The first dollar closes the formula or there is none.
+      const tex = text.slice(start, i);
+      if (mark === 2 ? text[i + 1] !== '$' : /\s/.test(text[i - 1])) return null;
+      if (!tex.trim() || WORD.test(text[i + mark] ?? '')) return null;
+      return { end: i + mark, tex, display: mark === 2 };
+    }
+  }
+  return null;
+}
+
+// Commands that load or link something, or set HTML attributes. `trust: false` refuses them too; this
+// shows the source instead of a half-drawn formula.
+const UNSAFE_TEX = /\\(href|url|includegraphics|html[A-Za-z]*)(?![A-Za-z@])/;
+// Own macros can multiply their output far beyond what `maxExpand` counts.
+const DEFINES_TEX = /\\([gex]?def|(re)?newcommand|providecommand|let|futurelet)(?![A-Za-z@])/;
+
+// The HTML of a formula, or why there is none.
+export function mathHtml(tex, display) {
+  if (tex.length > MAX_TEX) return { ok: false, error: `Formulas over ${MAX_TEX} characters are not typeset` };
+  const unsafe = UNSAFE_TEX.exec(tex) ?? DEFINES_TEX.exec(tex);
+  if (unsafe) return { ok: false, error: `${unsafe[0]} is not supported` };
+  try {
+    // Every option is given anew: nothing one formula does can reach the next.
+    const html = katex.renderToString(tex, { displayMode: display, throwOnError: true, trust: false, strict: 'ignore', maxSize: 10, maxExpand: 1000, macros: {}, globalGroup: false });
+    if (html.length > MAX_MATH_HTML) return { ok: false, error: 'The formula is too large to typeset' };
+    return { ok: true, html };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
 }
