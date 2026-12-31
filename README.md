@@ -133,7 +133,7 @@ To build from source you also need:
 
 ## Install
 
-There is no installer. Download `emde.exe` from [Releases](https://github.com/mooky/emde/releases) and put it wherever you like. `SHA256SUMS.txt` holds its checksum (`Get-FileHash emde.exe`). The exe is not code-signed, so Windows SmartScreen warns on the first run.
+There is no installer. Download `emde.exe` from [Releases](https://github.com/mooky/emde/releases) and put it wherever you like. `SHA256SUMS.txt` holds its checksum (`Get-FileHash emde.exe`). The exe is not code-signed, so Windows SmartScreen warns on the first run. The version you have is under **About** in the help (`F1`) and in the file's **Properties > Details**.
 
 Or get the source, [build it](#build-windows), and copy `target\release\emde.exe`.
 

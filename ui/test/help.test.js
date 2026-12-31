@@ -70,7 +70,7 @@ test('every key the app compares against is in the help', () => {
   const found = new Set();
   for (const file of readdirSync(src).filter((f) => f.endsWith('.js'))) {
     const code = readFileSync(new URL(file, src), 'utf8');
-    for (const [, key] of code.matchAll(/(?:\bk|\be\.key) [!=]== '([^']+)'/g)) found.add(key);
+    for (const [, key] of code.matchAll(/(?:\bk|\be\.key)(?:\.toLowerCase\(\))? [!=]== '([^']+)'/g)) found.add(key);
     // `{ ArrowLeft: …, Home: … }[e.key]`
     for (const [, key] of code.matchAll(/\b(Arrow(?:Up|Down|Left|Right)|Home|End|PageUp|PageDown):/g)) found.add(key);
   }
