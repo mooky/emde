@@ -101,3 +101,9 @@ test('help is held behind a dialog like the rest of the app, and its button says
   assert.match(html, /id="help-btn"[^>]*title="Help \(F1\)"/);
   assert.ok(listed.has('F1'));
 });
+
+test('the help text takes the focus without an outline; its link and Close keep theirs', () => {
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /^#help-body:focus-visible \{ outline: none; \}/m);
+  assert.match(css, /^:focus-visible \{ outline: 2px solid/m);
+});
