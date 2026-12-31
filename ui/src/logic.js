@@ -448,3 +448,43 @@ export function matchRange(line, { col, len, start, text }) {
   const at = line.slice(col, col + len) === found ? col : line.indexOf(found);
   return at < 0 ? [0, 0] : [at, at + len];
 }
+
+/* ---- reading settings ---- */
+
+// The zoom levels, as WebView2 zoom factors. Beyond these the window has too little room or text to use.
+export const ZOOMS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
+
+// The level nearest to a saved one; 1 for a session from before zoom was saved.
+export const readZoom = (saved) =>
+  Number.isFinite(saved) ? ZOOMS.reduce((best, z) => (Math.abs(z - saved) < Math.abs(best - saved) ? z : best)) : 1;
+
+// The level one step in (`dir` 1) or out (-1) from `zoom`, or 1 again (0).
+export const stepZoom = (zoom, dir) => (dir ? ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, ZOOMS.indexOf(readZoom(zoom)) + dir))] : 1);
+
+// What a key press asks of the zoom: 1, -1, 0 to reset, or null. It goes by the character, so that + and
+// - are found wherever a layout has them. AltGr arrives as Ctrl+Alt and types characters. The number
+// row's own shortcuts come first: Ctrl+1 to 6 are headings and Ctrl+Shift+8 and 9 lists, while on a French
+// layout the unshifted 6 key types "-".
+export function zoomKey(e) {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return null;
+  const digit = /^Digit([1-9])$/.exec(e.code)?.[1];
+  if (digit && (!e.shiftKey || digit >= '8')) return null;
+  if (e.key === '+' || e.key === '=') return 1;
+  if (e.key === '-' || e.key === '_') return -1;
+  // A French layout types "à" on the 0 key.
+  if (e.key === '0' || (e.code === 'Digit0' && !e.shiftKey)) return 0;
+  return null;
+}
+
+// Ctrl+wheel. A notch of a mouse wheel is one step; the small movements of a touchpad add up to one.
+// `delta` is in screen pixels, so that the zoom level does not change how far a step is. Returns the
+// step (1 in, -1 out, 0 none yet) and what is carried to the next event.
+const WHEEL_STEP = 30;
+export function wheelZoom(carry, delta) {
+  const sum = Math.sign(carry) === Math.sign(delta) ? carry + delta : delta;
+  return Math.abs(sum) < WHEEL_STEP ? { step: 0, carry: sum } : { step: -Math.sign(sum), carry: 0 };
+}
+
+// The widest a line of the live view gets, in CSS pixels; `full` has no limit.
+export const LINE_WIDTHS = { narrow: 600, normal: 764, wide: 1000, full: 0 };
+export const readLineWidth = (saved) => (Object.hasOwn(LINE_WIDTHS, saved) ? saved : 'normal');

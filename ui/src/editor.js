@@ -18,6 +18,8 @@ import { footnotes } from './links.js';
 import { escapeLabel, linkUrl, pastedImages } from './logic.js';
 
 export const modeComp = new Compartment();
+// Shared by every tab's state; dispatch after changing it.
+export const prefs = { spellcheck: true };
 
 const L = (name, alias, load) => LanguageDescription.of({ name, alias, load: async () => load() });
 const codeLanguages = [
@@ -372,7 +374,7 @@ export function baseExtensions({ onChange, source, onImages }) {
       ...defaultKeymap,
     ]),
     EditorView.domEventHandlers({ paste: (e, view) => handlePaste(view, e.clipboardData, onImages) }),
-    EditorView.contentAttributes.of({ spellcheck: 'true' }),
+    EditorView.contentAttributes.of(() => ({ spellcheck: String(prefs.spellcheck) })),
     EditorView.editorAttributes.compute([sourceMode], (s) => ({ class: s.facet(sourceMode) ? 'cm-source' : 'cm-live' })),
     modeComp.of(sourceMode.of(!!source)),
     revealed,

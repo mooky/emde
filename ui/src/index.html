@@ -47,18 +47,30 @@
       <div id="editor"></div>
       <div id="status">
         <span id="st-path"></span><span id="st-right"></span>
-        <button id="theme-btn" type="button" popovertarget="theme" aria-haspopup="menu" title="Theme (Ctrl+Shift+D cycles)">
+        <button id="theme-btn" type="button" popovertarget="theme" aria-haspopup="menu" title="View settings (Ctrl+,). Ctrl+Shift+D cycles the theme.">
           <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></svg>
         </button>
       </div>
     </main>
   </div>
 </div>
-<div id="theme" popover role="menu" aria-label="Theme">
+<div id="theme" popover role="menu" aria-label="View settings">
   <button type="button" role="menuitemradio" tabindex="-1" data-theme="system">System</button><button type="button" role="menuitemradio" tabindex="-1" data-theme="light">Light</button><button type="button" role="menuitemradio" tabindex="-1" data-theme="dark">Dark</button>
   <div role="group" aria-label="Diagrams">
     <div class="label" aria-hidden="true">Diagrams</div>
     <button type="button" role="menuitemradio" tabindex="-1" data-diagrams="flat">Flat</button><button type="button" role="menuitemradio" tabindex="-1" data-diagrams="hand">Hand drawn</button>
+  </div>
+  <div role="group" aria-label="Line width">
+    <div class="label" aria-hidden="true">Line width</div>
+    <button type="button" role="menuitemradio" tabindex="-1" data-width="narrow">Narrow</button><button type="button" role="menuitemradio" tabindex="-1" data-width="normal">Normal</button><button type="button" role="menuitemradio" tabindex="-1" data-width="wide">Wide</button><button type="button" role="menuitemradio" tabindex="-1" data-width="full">Full</button>
+  </div>
+  <div id="zoom-group" role="group" aria-label="Zoom">
+    <div id="zoom-label" class="label" aria-hidden="true">Zoom</div>
+    <button type="button" role="menuitem" tabindex="-1" data-zoom="1">Zoom in<kbd>Ctrl++</kbd></button><button type="button" role="menuitem" tabindex="-1" data-zoom="-1">Zoom out<kbd>Ctrl+-</kbd></button><button type="button" role="menuitem" tabindex="-1" data-zoom="0">Reset<kbd>Ctrl+0</kbd></button>
+  </div>
+  <div role="group" aria-label="Editing">
+    <div class="label" aria-hidden="true">Editing</div>
+    <button id="spellcheck" type="button" role="menuitemcheckbox" tabindex="-1" aria-checked="true">Check spelling</button>
   </div>
 </div>
 <div id="file-menu" popover role="menu" aria-label="File actions">

@@ -373,6 +373,8 @@ fn window_action(msg: &Value) -> Option<WindowAction> {
         "minimize" => Some(WindowAction::Minimize),
         "toggle_maximize" => Some(WindowAction::ToggleMaximize),
         "close_window" => Some(WindowAction::Close),
+        // The range of the page's zoom levels.
+        "set_zoom" => msg["factor"].as_f64().filter(|f| (0.5..=2.0).contains(f)).map(WindowAction::Zoom),
         "max_rect" => {
             let n = |k: &str| msg[k].as_f64().map(|v| v.round() as i32);
             Some(WindowAction::MaximizeRect([n("x")?, n("y")?, n("w")?, n("h")?]))
@@ -1108,6 +1110,17 @@ mod tests {
         assert!(matches!(window_action(&json!({ "cmd": "close_window" })), Some(WindowAction::Close)));
         assert!(window_action(&json!({ "cmd": "max_rect", "x": 1 })).is_none());
         assert!(window_action(&json!({ "cmd": "read_file" })).is_none());
+    }
+
+    #[test]
+    fn zoom_is_applied_only_within_its_range() {
+        for f in [0.5, 1.25, 2.0] {
+            let a = window_action(&json!({ "cmd": "set_zoom", "factor": f }));
+            assert!(matches!(a, Some(WindowAction::Zoom(z)) if z == f));
+        }
+        for bad in [json!(0.1), json!(9), json!("2"), json!(null)] {
+            assert!(window_action(&json!({ "cmd": "set_zoom", "factor": bad })).is_none());
+        }
     }
 
     #[test]

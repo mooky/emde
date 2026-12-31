@@ -1,12 +1,13 @@
 import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { ensureSyntaxTree, syntaxTreeAvailable } from '@codemirror/language';
-import { baseExtensions, headings, modeComp } from './editor.js';
+import { baseExtensions, headings, modeComp, prefs } from './editor.js';
 import { env, refreshFx, revealFx, revealed, sourceMode } from './livepreview.js';
 import { previewText } from './preview.js';
 import {
   IMG_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, normPath, openCaret,
   restoreTabs, sessionData, movedPath, holdTurns, addRecent, dropRecent, readRecent, quickItems, filterQuick, locate, MAX_IMAGE, toBase64, tabScrollStep, tabMouseDown, closeFromStrip, tabCloser, inTurn, tabSettler, openDoc, unsaved, diskAction, holdBehind, BEHIND_DIALOG, searchRunner, searchNote, matchRange,
+  LINE_WIDTHS, readLineWidth, readZoom, stepZoom, wheelZoom, zoomKey,
 } from './logic.js';
 import { call, onHost, send } from './host.js';
 import { findDefinition, findFootnote, findHeading, linkTarget, onLinkClick } from './links.js';
@@ -32,6 +33,8 @@ const S = {
   sideMode: 'files',
   theme: 'system',
   diagrams: 'flat',
+  zoom: 1,
+  lineWidth: 'normal',
   sideWidth: 260,
   sort: 'name',
   articles: [],
@@ -783,7 +786,7 @@ function setTheme(theme) {
   for (const b of $('theme').querySelectorAll('[data-theme]')) {
     const on = b.dataset.theme === theme;
     b.setAttribute('aria-checked', String(on));
-    if (on) $('theme-btn').setAttribute('aria-label', `Theme: ${b.textContent}`);
+    if (on) $('theme-btn').setAttribute('aria-label', `View settings. Theme: ${b.textContent}`);
   }
   send('set_theme', { theme });
 }
@@ -798,6 +801,53 @@ function setDiagramTheme(diagrams) {
   env.hand = diagrams === 'hand';
   for (const b of $('theme').querySelectorAll('[data-diagrams]')) b.setAttribute('aria-checked', String(b.dataset.diagrams === diagrams));
   view.dispatch({ effects: refreshFx.of(null) });
+}
+
+/* ---------- reading settings ---------- */
+// The native side zooms the whole page; WebView2's own zoom keys and gestures are off.
+function setZoom(zoom) {
+  S.zoom = zoom;
+  send('set_zoom', { factor: zoom });
+  const label = `Zoom: ${Math.round(zoom * 100)}%`;
+  $('zoom-label').textContent = label;
+  $('zoom-group').setAttribute('aria-label', label);
+}
+
+function zoomBy(dir) {
+  const zoom = stepZoom(S.zoom, dir);
+  if (zoom === S.zoom) return;
+  setZoom(zoom);
+  scheduleSession();
+}
+
+function initZoomWheel() {
+  let carry = 0;
+  window.addEventListener(
+    'wheel',
+    (e) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const r = wheelZoom(carry, e.deltaY * (e.deltaMode === 1 ? 40 : 1) * devicePixelRatio);
+      carry = r.carry;
+      if (r.step) zoomBy(r.step);
+    },
+    { passive: false, capture: true },
+  );
+}
+
+function setLineWidth(width) {
+  S.lineWidth = width;
+  const px = LINE_WIDTHS[width];
+  document.body.style.setProperty('--line-width', px ? px + 'px' : 'none');
+  for (const b of $('theme').querySelectorAll('[data-width]')) b.setAttribute('aria-checked', String(b.dataset.width === width));
+  view.requestMeasure();
+}
+
+function setSpellcheck(on) {
+  prefs.spellcheck = on;
+  $('spellcheck').setAttribute('aria-checked', String(on));
+  view.dispatch({});
 }
 
 // Arrow keys, Home and End in a popover menu.
@@ -825,9 +875,13 @@ function initThemeMenu() {
   });
   for (const b of items) {
     b.onclick = () => {
+      // The menu stays open for another step.
+      if (b.dataset.zoom) return zoomBy(Number(b.dataset.zoom));
       if (b.dataset.theme) chooseTheme(b.dataset.theme);
       else {
-        setDiagramTheme(b.dataset.diagrams);
+        if (b.dataset.diagrams) setDiagramTheme(b.dataset.diagrams);
+        else if (b.dataset.width) setLineWidth(b.dataset.width);
+        else setSpellcheck(!prefs.spellcheck);
         scheduleSession();
       }
       menu.hidePopover();
@@ -1514,6 +1568,9 @@ function sessionJson() {
       sideMode: S.sideMode,
       theme: S.theme,
       diagrams: S.diagrams,
+      zoom: S.zoom,
+      lineWidth: S.lineWidth,
+      spellcheck: prefs.spellcheck,
       sideWidth: S.sideWidth,
       sort: S.sort,
       source: S.source,
@@ -1566,6 +1623,9 @@ async function restoreSession() {
   S.theme = THEMES.includes(s.theme) ? s.theme : 'system';
   S.diagrams = DIAGRAM_THEMES.includes(s.diagrams) ? s.diagrams : 'flat';
   env.hand = S.diagrams === 'hand'; // before the tabs below build their diagrams
+  S.zoom = readZoom(s.zoom);
+  S.lineWidth = readLineWidth(s.lineWidth);
+  prefs.spellcheck = s.spellcheck !== false;
   if (Number.isFinite(s.sideWidth)) S.sideWidth = s.sideWidth;
   const { tabs, active, unread, lost, refused } = await restoreTabs(
     s,
@@ -1656,6 +1716,7 @@ async function init() {
   $('new-tab').onmousedown = (e) => e.preventDefault(); // keep the editor focused
   $('new-tab').onclick = () => newTab();
   initThemeMenu();
+  initZoomWheel();
   initFileActions();
   initQuick();
   initSearch();
@@ -1664,6 +1725,9 @@ async function init() {
   await restoreSession();
   setTheme(S.theme); // before 'ready', so the window is first shown in the chosen theme
   setDiagramTheme(S.diagrams);
+  setZoom(S.zoom); // also before 'ready'
+  setLineWidth(S.lineWidth);
+  setSpellcheck(prefs.spellcheck);
   setSideWidth(S.sideWidth);
   setSidebar(S.sidebar);
   if (S.folder) send('watch_folder', { path: S.folder });
@@ -1700,6 +1764,14 @@ async function init() {
 function onKey(e) {
   const k = e.key;
   const mod = e.ctrlKey || e.metaKey;
+  // Zoom works whatever is open.
+  const zoom = zoomKey(e);
+  if (zoom !== null) {
+    e.preventDefault();
+    e.stopPropagation();
+    zoomBy(zoom);
+    return;
+  }
   if (!$('modal').hidden) {
     if (isQuickKey(e) || isSearchKey(e)) e.preventDefault(); // WebView2 would print
     return;
@@ -1743,6 +1815,7 @@ function onKey(e) {
   else if (lk === 'w') closeTab(S.active);
   else if (lk === '/') toggleSource();
   else if (lk === 'l' && e.shiftKey) toggleSidebar();
+  else if (lk === ',' && !e.altKey) $('theme').togglePopover();
   else if (lk === 'd' && e.shiftKey) chooseTheme(THEMES[(THEMES.indexOf(S.theme) + 1) % THEMES.length]);
   else if (lk === 'tab' || k === 'Tab') {
     const i = S.tabs.indexOf(S.active);

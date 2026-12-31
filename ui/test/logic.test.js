@@ -7,6 +7,7 @@ import {
   restoreTabs, sessionData, tabIsDirty, tabScrollStep,
   MAX_RECENT, addRecent, dropRecent, readRecent, quickItems, filterQuick, locate,
   searchRunner, searchNote, matchRange, movedPath, holdTurns, closeFromStrip, holdBehind, BEHIND_DIALOG, tabCloser, tabMouseDown, inTurn, tabSettler, openDoc, diskAction, unsaved,
+  ZOOMS, readZoom, stepZoom, zoomKey, wheelZoom, LINE_WIDTHS, readLineWidth,
 } from '../src/logic.js';
 
 test('path helpers', () => {
@@ -689,4 +690,59 @@ test('a match is selected where it is now', () => {
   assert.deepEqual(matchRange('- say Word', match), [6, 10]);
   assert.deepEqual(matchRange('Word moved', match), [0, 4]);
   assert.deepEqual(matchRange('gone', match), [0, 0]);
+});
+
+test('zoom steps through the levels and stops at the ends', () => {
+  assert.equal(stepZoom(1, 1), 1.1);
+  assert.equal(stepZoom(1, -1), 0.9);
+  assert.equal(stepZoom(1.75, 0), 1);
+  assert.equal(stepZoom(ZOOMS.at(-1), 1), 2);
+  assert.equal(stepZoom(ZOOMS[0], -1), 0.5);
+});
+
+test('a saved zoom and line width are kept in bounds, and old sessions get the defaults', () => {
+  assert.equal(readZoom(undefined), 1);
+  assert.equal(readZoom('2'), 1);
+  assert.equal(readZoom(1.25), 1.25);
+  assert.equal(readZoom(1.3), 1.25);
+  assert.equal(readZoom(40), 2);
+  assert.equal(readZoom(-1), 0.5);
+  assert.equal(readLineWidth(undefined), 'normal');
+  assert.equal(readLineWidth('toString'), 'normal');
+  assert.equal(readLineWidth('wide'), 'wide');
+  assert.equal(LINE_WIDTHS.normal, 764);
+});
+
+test('zoom keys are found by character on any layout and leave other shortcuts alone', () => {
+  const key = (key, code, mods = {}) => zoomKey({ key, code, ctrlKey: true, altKey: false, shiftKey: false, ...mods });
+  const shift = { shiftKey: true };
+  assert.equal(key('=', 'Equal'), 1);
+  assert.equal(key('+', 'Equal', shift), 1);
+  assert.equal(key('+', 'BracketRight'), 1, 'German');
+  assert.equal(key('+', 'Digit1', shift), 1, 'Swiss');
+  assert.equal(key('+', 'NumpadAdd'), 1);
+  assert.equal(key('-', 'Minus'), -1);
+  assert.equal(key('_', 'Minus', shift), -1);
+  assert.equal(key('-', 'Slash'), -1, 'German');
+  assert.equal(key('-', 'NumpadSubtract'), -1);
+  assert.equal(key('0', 'Digit0'), 0);
+  assert.equal(key('0', 'Numpad0'), 0);
+  assert.equal(key('à', 'Digit0'), 0, 'French');
+  // Numpad 0 without Num Lock is Ctrl+Insert, which copies.
+  assert.equal(key('Insert', 'Numpad0'), null);
+  for (let n = 1; n <= 6; n++) assert.equal(key(String(n), `Digit${n}`), null);
+  assert.equal(key('-', 'Digit6'), null, 'French: heading 6');
+  assert.equal(key('_', 'Digit8'), null);
+  assert.equal(key('(', 'Digit8', shift), null);
+  assert.equal(key('/', 'Digit7', shift), null);
+  assert.equal(key('+', 'BracketRight', { altKey: true }), null, 'AltGr');
+  assert.equal(key('+', 'Equal', { ctrlKey: false }), null);
+});
+
+test('a wheel notch is one zoom step and small touchpad movements add up', () => {
+  assert.deepEqual(wheelZoom(0, -100), { step: 1, carry: 0 });
+  assert.deepEqual(wheelZoom(0, 100), { step: -1, carry: 0 });
+  assert.deepEqual(wheelZoom(0, -12), { step: 0, carry: -12 });
+  assert.deepEqual(wheelZoom(-24, -12), { step: 1, carry: 0 });
+  assert.deepEqual(wheelZoom(-24, 12), { step: 0, carry: 12 }, 'turning back starts over');
 });
