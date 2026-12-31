@@ -7,7 +7,7 @@ import { DOC_CSS, exportBody, exportDocument } from './export.js';
 import { previewText } from './preview.js';
 import {
   IMG_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, normPath, openCaret,
-  restoreTabs, sessionData, movedPath, holdTurns, addRecent, dropRecent, readRecent, quickItems, filterQuick, locate, MAX_IMAGE, toBase64, tabScrollStep, tabMouseDown, closeFromStrip, tabCloser, inTurn, tabSettler, openDoc, unsaved, diskAction, holdBehind, BEHIND_DIALOG, searchRunner, searchNote, matchRange,
+  restoreTabs, sessionData, movedPath, holdTurns, addRecent, dropRecent, readRecent, moveRecent, slowNotes, quickItems, filterQuick, locate, MAX_IMAGE, toBase64, tabScrollStep, tabMouseDown, closeFromStrip, tabCloser, inTurn, tabSettler, openDoc, unsaved, diskAction, holdBehind, BEHIND_DIALOG, searchRunner, searchNote, matchRange,
   LINE_WIDTHS, readLineWidth, readZoom, stepZoom, wheelZoom, zoomKey, pngSize,
   MAX_EXPORT_IMAGES, exportTitle, isPrintKey,
 } from './logic.js';
@@ -902,10 +902,11 @@ let diagramTarget = ''; // the source the open diagram menu acts on
 let exporting = false;
 let noteTimer = 0;
 
-function note(text) {
+// `stay` leaves it there until the next note.
+function note(text, stay = false) {
   clearTimeout(noteTimer);
   $('st-note').textContent = text;
-  noteTimer = setTimeout(() => ($('st-note').textContent = ''), 4000);
+  if (!stay) noteTimer = setTimeout(() => ($('st-note').textContent = ''), 4000);
 }
 
 async function pngBlob({ svg, width, height }) {
@@ -1250,7 +1251,7 @@ function followMove(from, to) {
     call('read_file', { path: p }); // so that the host knows the new name, for pasting images
   }
   S.unread = S.unread.map((x) => ({ ...x, path: (x.path && moved(x.path)) || x.path }));
-  S.recent = readRecent(S.recent.map((r) => ({ ...r, path: moved(r.path) || r.path })));
+  S.recent = moveRecent(S.recent, from, to);
   S.expanded = new Set([...S.expanded].map((p) => moved(p) || p));
   if (S.active?.path) env.docDir = dirName(S.active.path);
   view.dispatch({ effects: refreshFx.of(null) });
@@ -1286,6 +1287,7 @@ function followRenames(prev, list) {
     if (!t.path || !t.mtime) continue;
     const to = findRenamed(t, was, now, list, S.tabs.map((x) => x.path));
     if (!to) continue;
+    S.recent = moveRecent(S.recent, t.path, to);
     t.path = to;
     call('read_file', { path: to }); // so that the host knows the new name, for pasting images
     if (t === S.active) env.docDir = dirName(t.path);
@@ -1586,12 +1588,21 @@ function selectQuick(i) {
   row.scrollIntoView({ block: 'nearest' });
 }
 
+let checkNote = '';
+const whileChecking = slowNotes((text) => {
+  // Cleared only if still there: a later note is left alone.
+  if (text) note(text, true);
+  else if ($('st-note').textContent === checkNote) note('');
+  checkNote = text;
+});
+
 async function chooseQuick(i) {
   const x = quick.shown[i];
   if (!x) return;
   closeQuick();
   if (!x.dir && showOpen(x.path)) return openPath(x.path);
-  const found = await locate(x.path, (path) => call('stat', { path }), (path) => call('gone', { path }));
+  // A drive or share that is slow to answer, or away, can take a long while.
+  const found = await whileChecking(`Checking ${x.name}…`, () => locate(x.path, (path) => call('stat', { path }), (path) => call('gone', { path })));
   if (found === 'file') return openPath(x.path);
   if (found === 'folder') return setFolder(x.path);
   if (found === 'unavailable') return report(`${x.name} cannot be reached right now.${x.recent ? ' It stays in the recent list.' : ''}`);

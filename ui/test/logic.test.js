@@ -5,7 +5,7 @@ import { EditorState, Text } from '@codemirror/state';
 import {
   IMG_RE, MD_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
   restoreTabs, sessionData, tabIsDirty, tabScrollStep,
-  MAX_RECENT, addRecent, dropRecent, readRecent, quickItems, filterQuick, locate,
+  MAX_RECENT, addRecent, dropRecent, readRecent, moveRecent, slowNotes, quickItems, filterQuick, locate,
   searchRunner, searchNote, matchRange, movedPath, holdTurns, closeFromStrip, holdBehind, BEHIND_DIALOG, tabCloser, tabMouseDown, inTurn, tabSettler, openDoc, diskAction, unsaved,
   ZOOMS, readZoom, stepZoom, zoomKey, wheelZoom, LINE_WIDTHS, readLineWidth,
 } from '../src/logic.js';
@@ -745,4 +745,35 @@ test('a wheel notch is one zoom step and small touchpad movements add up', () =>
   assert.deepEqual(wheelZoom(0, -12), { step: 0, carry: -12 });
   assert.deepEqual(wheelZoom(-24, -12), { step: 1, carry: 0 });
   assert.deepEqual(wheelZoom(-24, 12), { step: 0, carry: 12 }, 'turning back starts over');
+});
+
+test('a renamed file or folder keeps its place in the recent list', () => {
+  const list = [{ path: 'C:\\f\\sub', dir: true }, { path: 'C:\\f\\old.md' }, { path: 'C:\\f\\new.md' }];
+  assert.deepEqual(moveRecent(list, 'c:/f/OLD.md', 'C:\\f\\new.md'), [list[0], { path: 'C:\\f\\new.md' }]);
+  assert.deepEqual(moveRecent(list, 'C:\\f\\sub', 'C:\\f\\other')[0], { path: 'C:\\f\\other', dir: true });
+  assert.deepEqual(moveRecent(list, 'C:\\f\\unlisted.md', 'C:\\f\\x.md'), list);
+});
+
+test('a job is noted only while it is slow', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const shown = [];
+  const run = slowNotes((text) => shown.push(text), 300);
+  assert.equal(await run('quick', async () => 1), 1);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(shown, []);
+
+  const jobs = {};
+  const start = (name) => run(name, () => new Promise((resolve, reject) => (jobs[name] = { resolve, reject })));
+  const a = start('a');
+  t.mock.timers.tick(299);
+  assert.deepEqual(shown, []);
+  t.mock.timers.tick(1);
+  const b = start('b');
+  t.mock.timers.tick(300);
+  jobs.b.resolve(2);
+  assert.equal(await b, 2);
+  assert.deepEqual(shown, ['a', 'b', 'a']);
+  jobs.a.reject(new Error('no'));
+  await assert.rejects(a, /no/);
+  assert.deepEqual(shown, ['a', 'b', 'a', '']);
 });
