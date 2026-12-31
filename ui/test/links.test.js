@@ -38,3 +38,11 @@ test('other clicks are left alone', () => {
     assert.deepEqual(click(matches), { prevented: false, stopped: false, opened: [] });
   }
 });
+
+test('a reference or footnote says which it is', () => {
+  const link = { dataset: { url: 'a', kind: 'ref' } };
+  const got = [];
+  onLinkClick({ target: { closest: (s) => (s === '[data-url]' ? link : null) }, ctrlKey: true, preventDefault() {}, stopPropagation() {} },
+    (...args) => got.push(args));
+  assert.deepEqual(got, [['a', 'ref']]);
+});

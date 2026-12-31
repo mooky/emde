@@ -1,15 +1,15 @@
 import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
-import { syntaxTreeAvailable } from '@codemirror/language';
+import { ensureSyntaxTree, syntaxTreeAvailable } from '@codemirror/language';
 import { baseExtensions, headings, modeComp } from './editor.js';
 import { env, refreshFx, revealFx, revealed, sourceMode } from './livepreview.js';
 import { previewText } from './preview.js';
 import {
-  IMG_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
+  IMG_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, normPath, openCaret,
   restoreTabs, sessionData, movedPath, holdTurns, addRecent, dropRecent, readRecent, quickItems, filterQuick, locate, MAX_IMAGE, toBase64, tabScrollStep, tabMouseDown, closeFromStrip, tabCloser, inTurn, tabSettler, openDoc, unsaved, diskAction, holdBehind, BEHIND_DIALOG, searchRunner, searchNote, matchRange,
 } from './logic.js';
 import { call, onHost, send } from './host.js';
-import { onLinkClick } from './links.js';
+import { findDefinition, findFootnote, findHeading, linkTarget, onLinkClick } from './links.js';
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => {
@@ -1592,11 +1592,46 @@ async function restoreSession() {
 }
 
 /* ---------- links ---------- */
-function openLink(url) {
-  if (/^(https?:|mailto:)/i.test(url)) send('open_external', { url });
-  else if (S.active?.path && !/^[a-z][a-z0-9+.-]*:/i.test(url) && !url.startsWith('#')) {
-    const full = linkedFile(url, S.active.path);
-    if (full) openPath(full);
+// Runs `use` once the whole document is parsed, in passes so that a long one doesn't freeze the
+// window. Dropped if the text or the tab changes meanwhile.
+function whenParsed(use, doc = view.state.doc) {
+  if (view.state.doc !== doc) return;
+  const tree = ensureSyntaxTree(view.state, doc.length, 50);
+  if (tree) use(tree, doc);
+  else setTimeout(() => whenParsed(use, doc), 0);
+}
+
+// Puts the caret at `pos` and scrolls it into view; nothing for an anchor or footnote not found.
+function jumpTo(pos, y = 'start') {
+  if (pos == null) return;
+  view.dispatch({ selection: { anchor: pos }, effects: EditorView.scrollIntoView(pos, { y, yMargin: 8 }), userEvent: 'select' });
+  view.focus();
+}
+
+const jumpToHeading = (anchor) => anchor && whenParsed((tree, doc) => jumpTo(findHeading(tree, doc, anchor)));
+
+// `kind` says what `url` is: a target, the label of a reference link or of a footnote.
+async function openLink(url, kind) {
+  if (kind === 'ref') {
+    whenParsed((tree, doc) => {
+      const target = findDefinition(tree, doc, url);
+      if (target) openLink(target);
+    });
+  } else if (kind === 'fn' || kind === 'back') {
+    whenParsed((tree, doc) => {
+      const { def, ref } = findFootnote(tree, doc, '^' + url);
+      // To the end of the definition's first line, which leaves its label drawn.
+      if (kind === 'back') jumpTo(ref, 'center');
+      else if (def != null) jumpTo(doc.lineAt(def).to, 'center');
+    });
+  } else {
+    const target = linkTarget(url, S.active?.path);
+    if (target?.external) send('open_external', { url: target.external });
+    else if (target?.path) {
+      const t = await openPath(target.path);
+      // After the frame in which a newly shown tab gets its scroll position back.
+      if (t && target.anchor) requestAnimationFrame(() => S.active === t && jumpToHeading(target.anchor));
+    } else if (target) jumpToHeading(target.anchor);
   }
 }
 

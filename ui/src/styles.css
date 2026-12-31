@@ -199,6 +199,9 @@ body.nosidebar #sidebar { display: none; }
 .cm-live .cm-quote, .cm-live .cm-fm { background-image: linear-gradient(var(--bar), var(--bar)); background-size: var(--bar-w) 100%; background-repeat: no-repeat; background-origin: border-box; }
 .cm-live .cm-quote { --bar: var(--line); --bar-w: 2px; border-left-width: 16px; color: var(--muted); }
 .cm-live .cm-bullet { display: inline-block; width: 1ch; text-align: center; color: var(--muted); }
+.cm-live .cm-fn, .cm-tblw .cm-fn { vertical-align: super; font-size: .75em; line-height: 0; color: var(--accent); }
+.cm-live .cm-fndef { color: var(--accent); font-size: .85em; }
+.cm-live .cm-fn:hover, .cm-live .cm-fndef:hover { cursor: pointer; }
 .cm-live .cm-olmark { color: var(--muted); }
 .cm-live .cm-hr { }
 .cm-live .cm-hrw { display: inline-block; width: 100%; border-top: 1px solid var(--border); vertical-align: middle; height: 0; }

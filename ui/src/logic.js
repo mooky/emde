@@ -100,7 +100,8 @@ export function escapeLabel(text) {
 export function linkedFile(url, docPath) {
   let p = url.replace(/[?#].*$/, '');
   try {
-    p = decodeURI(p);
+    // decodeURI leaves "%23" as it is; in a path it is the "#" of a file name.
+    p = p.split(/%23/).map(decodeURI).join('#');
   } catch {}
   const full = /^[a-zA-Z]:[\\/]/.test(p) ? p : dirName(docPath) + '\\' + p.replace(/\//g, '\\');
   return MD_RE.test(full) ? full : null;

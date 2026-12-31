@@ -14,6 +14,7 @@ import { rust } from '@codemirror/lang-rust';
 import { yaml } from '@codemirror/lang-yaml';
 import { frontMatter, reparseNewFrontMatter } from './frontmatter.js';
 import { blockField, livePlugin, revealOnInput, revealed, sourceMode } from './livepreview.js';
+import { footnotes } from './links.js';
 import { escapeLabel, linkUrl, pastedImages } from './logic.js';
 
 export const modeComp = new Compartment();
@@ -31,7 +32,7 @@ const codeLanguages = [
 ];
 
 // `pasteUrl` below replaces the language's own URL paste, which also links inside inline code.
-export const markdownSupport = markdown({ base: markdownLanguage, codeLanguages, extensions: frontMatter, pasteURLAsLink: false });
+export const markdownSupport = markdown({ base: markdownLanguage, codeLanguages, extensions: [frontMatter, footnotes], pasteURLAsLink: false });
 reparseNewFrontMatter(markdownSupport.language.parser);
 
 function wrapSel(mark) {
@@ -64,7 +65,7 @@ const CODE_BLOCKS = new Set(['FencedCode', 'CodeBlock', 'FrontMatter', 'HTMLBloc
 // Lines that a heading or list marker would break.
 const NO_MARKERS = new Set([...CODE_BLOCKS, 'Table', 'HorizontalRule']);
 const TEXT_BLOCK = /^(Paragraph|Task|TableCell|(ATX|Setext)Heading\d)$/;
-const NOT_IN_LINK = new Set(['HeaderMark', 'TaskMarker', 'Link', 'Image', 'InlineCode', 'Autolink', 'URL', 'HTMLTag']);
+const NOT_IN_LINK = new Set(['HeaderMark', 'TaskMarker', 'Link', 'Image', 'InlineCode', 'Autolink', 'URL', 'HTMLTag', 'FootnoteRef']);
 const PAIRED = new Set(['Emphasis', 'StrongEmphasis', 'Strikethrough']);
 // Quote markers, indent, list marker, task box and heading marker at the start of a line.
 const PREFIX = /^((?:[ \t]{0,3}>[ \t]?)*)([ \t]*)((?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$))?((?<=[ \t])\[[ xX]\](?:[ \t]+|$))?(#{1,6}(?:[ \t]+|$))?/;
