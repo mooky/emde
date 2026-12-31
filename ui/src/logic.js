@@ -564,13 +564,54 @@ const URL_REF = /^url\(\s*(["']?)#([^"')]+)\1\s*\)/;
 const XML_INVALID = /[^\t\n\r\u{20}-\u{D7FF}\u{E000}-\u{FFFD}\u{10000}-\u{10FFFF}]/gu;
 const xml = (s) => String(s).replace(XML_INVALID, '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
+const BARE_NAME = /^-?[A-Za-z_][-\w]*( -?[A-Za-z_][-\w]*)*$/;
+
+// resvg takes a quoted family name literally and ignores `@font-face`, so names go bare where CSS
+// allows, and Virgil is followed by a hand-lettered face that Windows and macOS have.
+function fontList(value) {
+  const names = value.split(',').map((n) => n.trim().replace(/^(["'])(.*)\1$/, '$2'));
+  if (names[0] === 'Virgil' && !names.includes('Comic Sans MS')) names.splice(1, 0, 'Comic Sans MS');
+  return names.map((n) => (BARE_NAME.test(n) ? n : `'${n.replace(/["']/g, '')}'`)).join(', ');
+}
+
 // A computed value as it may be written, or null.
-function styleValue(prop, value, ids) {
+function styleValue(prop, value, { ids, turned }) {
   const ref = URL_REF.exec(value);
-  if (ref) return ids.has(ref[2]) ? `url(#${ids.get(ref[2])})` : null;
+  if (ref) {
+    const id = (prop === 'marker-start' && turned.get(ref[2])) || ids.get(ref[2]);
+    return id ? `url(#${id})` : null;
+  }
   if (/url\s*\(|[\\<>{};@]/i.test(value)) return null;
-  if (prop === 'font-family' && !/^[-\w ,"']*$/.test(value)) return 'sans-serif';
+  if (prop === 'font-family') return /^[-\w ,"']*$/.test(value) ? fontList(value) : 'sans-serif';
   return value;
+}
+
+// Not every renderer knows `auto-start-reverse`. At the end of a line `auto` is the same; a marker
+// also used at the start gets a twin, turned half around, for that.
+const reverses = (e) => e.localName === 'marker' && e.getAttribute('orient') === 'auto-start-reverse';
+
+// The twin's reference point, and the middle of the marker's box, which it is turned about.
+function halfTurn(marker) {
+  const box = marker.getAttribute('viewBox')?.trim().split(/[\s,]+/).map(Number) ?? [
+    0, 0, Number(marker.getAttribute('markerWidth') ?? 3), Number(marker.getAttribute('markerHeight') ?? 3),
+  ];
+  const [cx, cy] = [box[0] + box[2] / 2, box[1] + box[3] / 2];
+  const ref = (name, mid) => String(num(2 * mid - (Number(marker.getAttribute(name)) || 0)));
+  return { cx: num(cx), cy: num(cy), refX: ref('refX', cx), refY: ref('refY', cy) };
+}
+
+// merman puts a gantt's "today" line at today's date, which can be far off the chart, and resvg
+// crashes on such a file.
+function offPicture(e, [x, y, width, height]) {
+  const points =
+    e.localName === 'line'
+      ? ['x1', 'y1', 'x2', 'y2'].map((a) => Number(e.getAttribute(a)))
+      : (e.getAttribute('d')?.match(/-?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?/gi) ?? []).map(Number);
+  const beyond = (axis, min, size) => {
+    const at = points.filter((_, i) => i % 2 === axis);
+    return at.length > 0 && (at.every((v) => v < min) || at.every((v) => v > min + size));
+  };
+  return beyond(0, x, width) || beyond(1, y, height);
 }
 
 const elementsOf = (node) => [...node.childNodes].filter((c) => c.nodeType === 1 && SVG_ELEMENTS.has(c.localName));
@@ -581,32 +622,40 @@ const FOLLOWS_HREF = new Set(['use', 'textPath', 'linearGradient', 'radialGradie
 function referencedIds(root, styleOf) {
   const wanted = new Set();
   const present = new Set();
+  const reversing = new Set();
+  const atStart = new Set();
   const walk = (e) => {
     const id = e.getAttribute('id');
     if (id) present.add(id);
+    if (id && reverses(e)) reversing.add(id);
     const style = styleOf(e);
     for (const prop of ['fill', 'stroke', 'marker-start', 'marker-mid', 'marker-end', 'clip-path', 'mask', 'filter']) {
       const ref = URL_REF.exec(style.getPropertyValue(prop));
       if (ref) wanted.add(ref[2]);
+      if (ref && prop === 'marker-start') atStart.add(ref[2]);
     }
     if (FOLLOWS_HREF.has(e.localName) && localHref(e)) wanted.add(localHref(e));
     elementsOf(e).forEach(walk);
   };
   walk(root);
-  return new Map([...wanted].filter((id) => present.has(id)).map((id, i) => [id, `e${i + 1}`]));
+  const ids = new Map([...wanted].filter((id) => present.has(id)).map((id, i) => [id, `e${i + 1}`]));
+  const turned = new Map([...atStart].filter((id) => reversing.has(id)).map((id) => [id, `${ids.get(id)}r`]));
+  return { ids, turned };
 }
 
-function writeElement(e, styleOf, ids, parent, isRoot) {
+// `over` replaces attributes of the element.
+function writeElement(e, context, parent, isRoot, over = {}) {
+  const { styleOf, ids, box } = context;
   // A link is only its contents.
   const name = e.localName === 'a' ? 'g' : e.localName;
   const style = styleOf(e);
   const attrs = [];
   const set = (k, v) => attrs.push(` ${k}="${xml(v)}"`);
-  const id = ids.get(e.getAttribute('id'));
+  const id = over.id ?? ids.get(e.getAttribute('id'));
   if (id) set('id', id);
   if (!isRoot) {
     for (const k of SVG_GEOMETRY) {
-      const v = e.getAttribute(k);
+      const v = over[k] ?? (k === 'orient' && reverses(e) ? 'auto' : e.getAttribute(k));
       if (v != null && PLAIN_VALUE.test(v)) set(k, v);
     }
   }
@@ -616,12 +665,12 @@ function writeElement(e, styleOf, ids, parent, isRoot) {
     const value = style.getPropertyValue(prop) || initial;
     inherited[prop] = value;
     if (value === (parent[prop] ?? initial)) continue;
-    const safe = styleValue(prop, value, ids);
+    const safe = styleValue(prop, value, context);
     if (safe != null) set(prop, safe);
   }
   for (const [prop, initial] of OWN) {
     const value = style.getPropertyValue(prop) || initial;
-    const safe = value !== initial && styleValue(prop, value, ids);
+    const safe = value !== initial && styleValue(prop, value, context);
     if (safe) set(prop, safe);
   }
   if (style.getPropertyValue('display') === 'none') set('display', 'none');
@@ -636,12 +685,21 @@ function writeElement(e, styleOf, ids, parent, isRoot) {
   for (const c of e.childNodes) {
     if (c.nodeType === 3) body += textual ? xml(c.nodeValue) : '';
     else if (c.nodeType === 1 && SVG_ELEMENTS.has(c.localName)) {
-      const child = writeElement(c, styleOf, ids, inherited, false);
-      body += `<${child.name}${child.attrs}${child.body ? `>${child.body}</${child.name}>` : '/>'}`;
+      const todayLine = e.getAttribute('class') === 'today' && (c.localName === 'line' || c.localName === 'path');
+      if (todayLine && offPicture(c, box)) continue;
+      body += markup(writeElement(c, context, inherited, false));
+      const twin = context.turned.get(c.getAttribute('id'));
+      if (twin) {
+        const { cx, cy, refX, refY } = halfTurn(c);
+        const copy = writeElement(c, context, inherited, false, { id: twin, refX, refY });
+        body += markup({ ...copy, body: `<g transform="rotate(180 ${cx} ${cy})">${copy.body}</g>` });
+      }
     }
   }
   return { name, attrs: attrs.join(''), body };
 }
+
+const markup = ({ name, attrs, body }) => `<${name}${attrs}${body ? `>${body}</${name}>` : '/>'}`;
 
 const EXPORT_PAD = 10;
 const num = (n) => Math.round(n * 1000) / 1000;
@@ -652,8 +710,8 @@ export function exportSvg(root, styleOf, { background, font = '' }) {
   const box = (root.getAttribute('viewBox') ?? '').trim().split(/[\s,]+/).map(Number);
   if (box.length !== 4 || !box.every(Number.isFinite) || box[2] <= 0 || box[3] <= 0) throw new Error('the diagram has no size');
   const [x, y, width, height] = [box[0] - EXPORT_PAD, box[1] - EXPORT_PAD, box[2] + 2 * EXPORT_PAD, box[3] + 2 * EXPORT_PAD].map(num);
-  const ids = referencedIds(root, styleOf);
-  const svg = writeElement(root, styleOf, ids, {}, true);
+  const context = { styleOf, box: [x, y, width, height], ...referencedIds(root, styleOf) };
+  const svg = writeElement(root, context, {}, true);
   const face =
     /font-family="[^"]*Virgil/.test(`${svg.attrs}${svg.body}`) && /^[A-Za-z0-9+/]+=*$/.test(font)
       ? `<style>@font-face{font-family:'Virgil';src:url(data:font/woff2;base64,${font}) format('woff2')}</style>`

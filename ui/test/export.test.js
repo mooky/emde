@@ -129,3 +129,8 @@ test('whatever prints the app page gets the document or a note, never the window
   const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
   assert.match(css, /@media print \{[^]*body > :not\(#print-root\) \{ display: none !important; \}/);
 });
+
+test('text after a comment on its line is kept', async () => {
+  const out = await html('<!-- c --> kept <b>\n\n<!-- only\na comment -->\n\n<!-- a --> <!-- b -->\n');
+  assert.equal(out.trim(), '<p class="raw"> kept &lt;b&gt;</p>');
+});

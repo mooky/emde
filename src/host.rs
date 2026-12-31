@@ -2,10 +2,22 @@
 use crate::{fileops, search, store, Proxy, UserEvent, WindowAction};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
+use windows::core::{implement, Ref, HSTRING, PCWSTR};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+};
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+use windows::Win32::UI::Shell::{
+    FileSaveDialog, IFileDialog, IFileDialogEvents, IFileDialogEvents_Impl, IFileSaveDialog, IShellItem,
+    SHCreateItemFromParsingName, FDEOR_DEFAULT, FDEOR_REFUSE, FDESVR_DEFAULT, FDE_OVERWRITE_RESPONSE,
+    FDE_SHAREVIOLATION_RESPONSE, FOS_FORCEFILESYSTEM, SIGDN_FILESYSPATH,
+};
 use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
 
 #[derive(Clone)]
@@ -372,6 +384,83 @@ fn diagram_suggestion(documents: &HashSet<String>, doc: &str) -> (Option<PathBuf
     let stem = path.file_stem().filter(|_| known).map(|s| s.to_string_lossy().into_owned());
     let name = stem.map_or_else(|| "diagram.svg".to_string(), |s| format!("{s}-diagram.svg"));
     (path.parent().filter(|_| known).map(Path::to_path_buf), name)
+}
+
+/// Keeps the save dialog from asking about replacing a file of another kind than `.ext`, which would
+/// be refused after all. The name typed gets the extension added instead, and Save asks about that.
+#[implement(IFileDialogEvents)]
+struct OnlyReplace(&'static str);
+
+impl IFileDialogEvents_Impl for OnlyReplace_Impl {
+    fn OnOverwrite(&self, dialog: Ref<IFileDialog>, item: Ref<IShellItem>) -> windows::core::Result<FDE_OVERWRITE_RESPONSE> {
+        // SAFETY: the name is read before it is freed.
+        let path = unsafe {
+            let name = item.ok()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let path = PathBuf::from(OsString::from_wide(name.as_wide()));
+            CoTaskMemFree(Some(name.0.cast_const().cast()));
+            path
+        };
+        if has_extension(&path, self.0).is_ok() {
+            return Ok(FDEOR_DEFAULT);
+        }
+        if let Some(name) = path.file_name() {
+            let mut name = name.to_os_string();
+            name.push(format!(".{}", self.0));
+            // SAFETY: the dialog that is calling is open.
+            unsafe { dialog.ok()?.SetFileName(&HSTRING::from(name.as_os_str()))? };
+        }
+        Ok(FDEOR_REFUSE)
+    }
+    fn OnFileOk(&self, _: Ref<IFileDialog>) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn OnFolderChanging(&self, _: Ref<IFileDialog>, _: Ref<IShellItem>) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn OnFolderChange(&self, _: Ref<IFileDialog>) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn OnSelectionChange(&self, _: Ref<IFileDialog>) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn OnShareViolation(&self, _: Ref<IFileDialog>, _: Ref<IShellItem>) -> windows::core::Result<FDE_SHAREVIOLATION_RESPONSE> {
+        Ok(FDESVR_DEFAULT)
+    }
+    fn OnTypeChange(&self, _: Ref<IFileDialog>) -> windows::core::Result<()> {
+        Ok(())
+    }
+}
+
+/// A save dialog for `.ext` files, which `rfd`'s cannot keep from asking about other ones.
+fn save_dialog_of_type(label: &str, ext: &'static str, name: &str, dir: Option<&Path>) -> Option<PathBuf> {
+    // SAFETY: the strings outlive the calls that read them, and the dialog and its items are released
+    // before COM is.
+    unsafe {
+        let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let show = || -> windows::core::Result<PathBuf> {
+            let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_ALL)?;
+            let (label, spec) = (HSTRING::from(label), HSTRING::from(format!("*.{ext}")));
+            dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(label.as_ptr()), pszSpec: PCWSTR(spec.as_ptr()) }])?;
+            dialog.SetDefaultExtension(&HSTRING::from(ext))?;
+            dialog.SetOptions(dialog.GetOptions()? | FOS_FORCEFILESYSTEM)?;
+            dialog.SetFileName(&HSTRING::from(name))?;
+            // A folder that cannot be opened leaves the dialog where Windows puts it.
+            if let Some(Ok(folder)) = dir.map(|d| SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(d), None)) {
+                dialog.SetFolder(&folder)?;
+            }
+            dialog.Advise(&IFileDialogEvents::from(OnlyReplace(ext)))?;
+            dialog.Show(None)?; // an error when cancelled
+            let chosen = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let path = PathBuf::from(OsString::from_wide(chosen.as_wide()));
+            CoTaskMemFree(Some(chosen.0.cast_const().cast()));
+            Ok(path)
+        };
+        let picked = show().ok();
+        if com.is_ok() {
+            CoUninitialize();
+        }
+        picked
+    }
 }
 
 /// Saves the diagram `svg` where the user says. The page supplies the picture and never the path:
@@ -1187,11 +1276,7 @@ impl Host {
                 "save_svg" => {
                     let (dir, name) = diagram_suggestion(&this.documents.lock().unwrap(), &s("doc"));
                     save_svg(msg["svg"].as_str().unwrap_or(""), || {
-                        let mut d = rfd::FileDialog::new().add_filter("SVG image", &["svg"]).set_file_name(name);
-                        if let Some(dir) = dir {
-                            d = d.set_directory(dir);
-                        }
-                        d.save_file()
+                        save_dialog_of_type("SVG image", "svg", &name, dir.as_deref())
                     })
                 }
                 "export_image" => export_image(&s("path"), store::MAX_IMAGE),
@@ -1493,6 +1578,28 @@ mod tests {
         }
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
         assert_eq!(dir.names(), ["notes.md"]);
+    }
+
+    /// The handler is asked as the dialog would ask it; no dialog is shown.
+    #[test]
+    fn the_diagram_dialog_never_asks_to_replace_another_kind_of_file() {
+        let dir = crate::testutil::TempDir::new();
+        // SAFETY: COM stays up until the thread ends, and the objects are used on this thread alone.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            let events = IFileDialogEvents::from(OnlyReplace("svg"));
+            for (file, answer, renamed) in [
+                ("notes.md", FDEOR_REFUSE, "notes.md.svg"),
+                ("noext", FDEOR_REFUSE, "noext.svg"),
+                ("old.SVG", FDEOR_DEFAULT, "typed"),
+            ] {
+                let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_ALL).unwrap();
+                dialog.SetFileName(&HSTRING::from("typed")).unwrap();
+                let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(dir.file(file, "mine").as_os_str()), None).unwrap();
+                assert_eq!(events.OnOverwrite(&dialog, &item).unwrap(), answer, "{file}");
+                assert_eq!(dialog.GetFileName().unwrap().to_string().unwrap(), renamed);
+            }
+        }
     }
 
     #[test]

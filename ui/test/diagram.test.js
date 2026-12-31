@@ -109,3 +109,35 @@ test('a copied picture is twice the size, within bounds', () => {
     assert.ok(s.width >= 1 && s.height >= 1, `${w}x${h}`);
   }
 });
+
+test('a marker that turns around at a line start does so for renderers that only know auto', () => {
+  const marker = (id) => node('marker', { id, orient: 'auto-start-reverse', viewBox: '0 0 10 10', refX: '9', refY: '5' }, {}, [node('path', { d: 'M0 0L10 5z' })]);
+  const end = { 'marker-end': 'url(#end)' };
+  const out = write(root([marker('end'), node('line', {}, end)])).svg;
+  assert.ok(out.includes('<marker id="e1" viewBox="0 0 10 10" refX="9" refY="5" orient="auto"><path d="M0 0L10 5z"/></marker><line marker-end="url(#e1)"/>'), out);
+
+  const both = write(root([marker('end'), node('line', {}, end), node('line', {}, { 'marker-start': 'url(#end)', 'marker-end': 'url(#end)' })])).svg;
+  assert.ok(both.includes('<marker id="e1r" viewBox="0 0 10 10" refX="1" refY="5" orient="auto"><g transform="rotate(180 5 5)"><path d="M0 0L10 5z"/></g></marker>'), both);
+  assert.ok(both.includes('<line marker-start="url(#e1r)" marker-end="url(#e1)"/>'), both);
+  assert.ok(!both.includes('auto-start-reverse'), both);
+});
+
+test('a today line wholly outside the picture is left out', () => {
+  const today = (name, attrs) => node('g', { class: 'today' }, {}, [node(name, attrs)]);
+  const line = (x) => today('line', { x1: x, x2: x, y1: '5', y2: '45' });
+  for (const gone of [line('-1022825'), line('500'), today('path', { d: 'M-395602 5 C-395601.5 20, -395603 30, -395602 45' })]) {
+    assert.ok(!/<line|<path/.test(write(root([gone])).svg));
+  }
+  // Inside the margin around the chart still shows, as does a line that only crosses an edge.
+  for (const kept of [line('-5'), line('50'), today('line', { x1: '-50', x2: '50', y1: '5', y2: '5' })]) {
+    assert.ok(write(root([kept])).svg.includes('<line'));
+  }
+  assert.ok(write(root([node('line', { x1: '-500', x2: '-500' })])).svg.includes('<line'), 'only the today line');
+});
+
+test('font names are written so that renderers without the embedded font find another', () => {
+  const family = (value) => write(root([node('text', {}, { 'font-family': value }, [text('a')])])).svg.match(/<text font-family="([^"]*)"/)[1];
+  assert.equal(family('Virgil, "Segoe UI", sans-serif'), 'Virgil, Comic Sans MS, Segoe UI, sans-serif');
+  assert.equal(family('"Segoe UI", sans-serif'), 'Segoe UI, sans-serif');
+  assert.equal(family('"3270 Font", monospace'), "'3270 Font', monospace");
+});

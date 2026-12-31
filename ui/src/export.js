@@ -367,9 +367,8 @@ export async function exportBody(state, { image = async () => null, diagram = as
         if (!label || slice(label.from, label.from + 2) !== '[^') return '';
         return `<p>${footnote(label.from, label.to)}${escapeHtml(slice(label.to, node.to))}</p>`;
       }
-      // Front matter is data about the document, and comments are not shown.
+      // Front matter is data about the document.
       case 'FrontMatter':
-      case 'CommentBlock':
         return '';
       default: {
         const raw = slice(node.from, node.to).replace(/<!--[\s\S]*?(-->|$)/g, '');
