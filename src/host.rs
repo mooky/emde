@@ -404,6 +404,36 @@ fn stat(path: &str) -> Value {
     json!({ "mtime": mtime_ms(p), "exists": p.exists(), "isDir": p.is_dir() })
 }
 
+/// Why a new file cannot be started at `path`, where `stat` found nothing, or None if it can.
+/// Only looks: the file is not created until it is saved.
+fn new_file_error(path: &str) -> Option<String> {
+    let p = Path::new(path);
+    if !p.is_absolute() {
+        return Some("it is not a full path".into());
+    }
+    let (Some(parent), Some(name), false) = (p.parent(), p.file_name(), path.ends_with(['\\', '/'])) else {
+        return Some("there is no such folder".into());
+    };
+    let name = name.to_string_lossy();
+    // A colon would name a stream inside another file.
+    if name.contains(|c: char| c.is_control() || "<>:\"|?*".contains(c)) || name.ends_with(['.', ' ']) || is_device_name(&name) {
+        return Some("that is not a valid file name".into());
+    }
+    let missing = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    match std::fs::metadata(parent) {
+        Ok(m) if m.is_dir() => {}
+        Ok(_) => return Some(format!("{} is not a folder", parent.display())),
+        Err(e) if missing(&e) => return Some(format!("the folder {} does not exist", parent.display())),
+        Err(e) => return Some(e.to_string()),
+    }
+    match std::fs::symlink_metadata(p) {
+        // Saving would replace the link itself.
+        Ok(m) if m.is_symlink() && !p.exists() => Some("it is a link to something that is not there".into()),
+        Err(e) if !missing(&e) => Some(e.to_string()),
+        _ => None,
+    }
+}
+
 /// Folders and Markdown files directly under `path`, for the Files tree.
 fn list_dir(path: &str) -> Value {
     let mut dirs = vec![];
@@ -872,6 +902,7 @@ impl Host {
                     write_file(&s("path"), &s("text"), bom, msg["expect"].as_f64())
                 }
                 "stat" => stat(&s("path")),
+                "new_file" => json!({ "error": new_file_error(&s("path")) }),
                 "list_dir" => list_dir(&s("path")),
                 "list_articles" => json!(list_articles(&s("path"))),
                 "watch_folder" => {
@@ -1219,6 +1250,35 @@ mod tests {
         let t = TempDir::new();
         t.file("a1.md", [0xff, 0xfe, 0x00]);
         assert_eq!(read_recovery(t.path(), "a1")["ok"], false);
+    }
+
+    #[test]
+    fn a_new_file_needs_an_existing_folder_and_a_usable_name() {
+        let t = TempDir::new();
+        let file = t.file("a.md", "x");
+        let at = |name: &str| format!(r"{}\{name}", s(t.path()));
+        for yes in ["new.md", "no extension", "caf\u{e9}.md", ".hidden"] {
+            assert_eq!(new_file_error(&at(yes)), None, "{yes}");
+        }
+        for (name, why) in [
+            (r"no\new.md", "does not exist"),
+            (r"a.md\new.md", "is not a folder"),
+            (r"folder\", "no such folder"),
+            ("a.md:stream", "not a valid file name"),
+            ("a?.md", "not a valid file name"),
+            ("a*.md", "not a valid file name"),
+            ("a|b.md", "not a valid file name"),
+            ("a\nb.md", "not a valid file name"),
+            ("NUL.md", "not a valid file name"),
+            ("dot.", "not a valid file name"),
+        ] {
+            let error = new_file_error(&at(name)).unwrap_or_default();
+            assert!(error.contains(why), "{name}: {error}");
+        }
+        assert!(new_file_error("new.md").is_some());
+        assert!(new_file_error(r"C:\").is_some());
+        assert_eq!(t.names(), ["a.md"]);
+        assert_eq!(std::fs::read(file).unwrap(), b"x");
     }
 
     #[test]

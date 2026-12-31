@@ -188,6 +188,7 @@ export function sessionData(tabs, active, settings, unread = []) {
         eol: t.eol,
         bom: t.bom,
         mtime: t.mtime,
+        ...(t.fresh && { fresh: true }),
         dirty: unsaved(t, t.state.doc),
         sel: t.state.selection.main.head,
       })),
@@ -235,7 +236,7 @@ export async function restoreTabs(session, readFile, readRecovery) {
     const r = path ? await readFile(path) : null;
     // `kept`: the unsaved text opens as an untitled tab instead.
     if (r?.refused) refused.push({ path, error: r.error, kept: rec != null });
-    const tab = { id, path: null, text: rec, savedText: '', eol: x.eol || '\n', bom: !!x.bom, mtime: 0, conflict: false, deleted: false, sel: x.sel || 0 };
+    const tab = { id, path: null, text: rec, savedText: '', eol: x.eol || '\n', bom: !!x.bom, mtime: 0, conflict: false, deleted: false, fresh: false, sel: x.sel || 0 };
     if (r?.ok) {
       const disk = r.text.replace(/\r\n?/g, '\n');
       // Changed on disk under unsaved text: keep the old mtime, so that saving asks before overwriting.
@@ -249,6 +250,9 @@ export async function restoreTabs(session, readFile, readRecovery) {
         mtime: conflict ? x.mtime : r.mtime,
         conflict,
       });
+    } else if (r?.missing && x.fresh) {
+      // Never saved, and still nothing there.
+      Object.assign(tab, { path, text: rec ?? '', fresh: true });
     } else if (r?.missing && rec != null) {
       // The file is gone: the tab keeps its name and is marked, and nothing writes it unasked.
       Object.assign(tab, { path, mtime: x.mtime || 0, deleted: true });

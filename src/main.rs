@@ -88,12 +88,18 @@ fn with_disk_name(mut path: PathBuf, on_disk: &Path) -> PathBuf {
     path
 }
 
-/// The path to open for a command-line argument, or None if nothing is there.
+/// The path to open for a command-line argument, or None for one to ignore. Where nothing is there yet,
+/// the full path keeps any trailing separator, so that the page can tell a folder was meant.
 fn startup_path(arg: &str) -> Option<String> {
+    let full = full_path(arg)?;
     // Rebuilding from the parts drops a trailing separator.
-    let path: PathBuf = Path::new(&full_path(arg)?).components().collect();
+    let path: PathBuf = Path::new(&full).components().collect();
+    let Ok(meta) = std::fs::symlink_metadata(&path) else {
+        // A mistyped option is not the name of a new file; `.\-name.md` is.
+        return (!arg.starts_with('-')).then_some(full);
+    };
     // Saving replaces the file at the path, so follow a link here to leave the link in place.
-    if std::fs::symlink_metadata(&path).ok()?.is_symlink() {
+    if meta.is_symlink() {
         return Some(plain_path(&std::fs::canonicalize(&path).ok()?.to_string_lossy()));
     }
     // Saving also gives the file this name, so take the disk's spelling over the argument's.
@@ -361,17 +367,40 @@ mod tests {
     }
 
     #[test]
-    fn startup_paths_are_full_paths_of_files_that_exist() {
+    fn startup_paths_are_full_paths() {
         let dir = testutil::TempDir::new();
         let file = dir.path().join("a.md");
         std::fs::write(&file, "x").unwrap();
         let file = file.to_str().unwrap();
         assert_eq!(startup_path(file).as_deref(), Some(file));
-        assert_eq!(startup_path(&format!("{file}.missing")), None);
         assert_eq!(startup_path(""), None);
         // Tests run in the package folder.
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
         assert_eq!(startup_path("Cargo.toml").as_deref(), manifest.to_str());
+    }
+
+    #[test]
+    fn startup_paths_keep_a_file_that_is_not_there_yet() {
+        let dir = testutil::TempDir::new();
+        let base = dir.path().to_str().unwrap();
+        for (typed, path) in [
+            (r"new.md", r"new.md"),
+            (r"no\new.md", r"no\new.md"),
+            (r"x\..\new.md", r"new.md"),
+            // Still a folder to the page.
+            ("folder/", r"folder\"),
+        ] {
+            assert_eq!(startup_path(&format!(r"{base}\{typed}")), Some(format!(r"{base}\{path}")), "{typed}");
+        }
+        assert!(dir.names().is_empty());
+    }
+
+    #[test]
+    fn a_mistyped_option_is_not_a_new_file() {
+        for arg in ["-h", "-new", "-x.md"] {
+            assert_eq!(startup_path(arg), None, "{arg}");
+        }
+        assert!(startup_path(r".\-x.md").unwrap().ends_with(r"\-x.md"));
     }
 
     #[test]

@@ -505,3 +505,39 @@ test('unsaved text over a file recreated while closed stays in conflict', async 
   const [out] = (await relaunch(tabs, tabs[0], { 'C:\\a.md': { text: 'theirs', mtime: 9 } }, { a: 'mine' })).tabs;
   assert.equal(out.conflict, true);
 });
+
+// A tab given a path where there was no file, as the app holds it.
+const newFileTab = (text) => ({ ...openTab('n', 'C:\\new.md', text, { saved: '', mtime: 0 }), fresh: true });
+
+test('a never-saved tab survives a relaunch and is not taken for a deleted file', async () => {
+  for (const text of ['', 'draft']) {
+    const tab = newFileTab(text);
+    const session = JSON.parse(JSON.stringify(sessionData([tab], tab, {})));
+    assert.deepEqual([session.tabs[0].fresh, session.tabs[0].dirty], [true, text !== '']);
+    const { tabs: [out], active } = await restoreTabs(
+      session,
+      async () => ({ ok: false, missing: true, error: 'not found' }),
+      async () => ({ ok: true, text }),
+    );
+    assert.deepEqual([out.path, out.text, out.savedText, out.fresh, out.deleted, out.conflict, active], ['C:\\new.md', text, '', true, false, false, 0]);
+  }
+});
+
+test('a file that appeared at a never-saved path is not replaced unasked', async () => {
+  const disk = { 'C:\\new.md': { text: 'theirs', mtime: 9 } };
+  // While emde was closed: unsaved text is kept and marked, so saving asks. An untouched tab takes the file.
+  const edited = newFileTab('mine');
+  const [kept] = (await relaunch([edited], edited, disk, { n: 'mine' })).tabs;
+  assert.deepEqual([kept.text, kept.conflict, kept.mtime, kept.fresh], ['mine', true, 0, false]);
+  const untouched = newFileTab('');
+  const [taken] = (await relaunch([untouched], untouched, disk, {})).tabs;
+  assert.deepEqual([taken.text, taken.conflict, taken.mtime, taken.fresh], ['theirs', false, 9, false]);
+  // While it is open.
+  const act = (doc) => diskAction({ flag: null, sameTime: false, disk: 'theirs', doc, saved: '' });
+  assert.deepEqual([act('mine'), act('')], ['changed', 'reload']);
+});
+
+test('only never-saved tabs are recorded as such', () => {
+  const tab = openTab('a', 'C:\\a.md', 'x');
+  assert.ok(!('fresh' in sessionData([tab], tab, {}).tabs[0]));
+});
