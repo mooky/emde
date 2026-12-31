@@ -9,7 +9,7 @@ import {
   IMG_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, normPath, openCaret,
   restoreTabs, sessionData, movedPath, holdTurns, addRecent, dropRecent, readRecent, moveRecent, slowNotes, quickItems, filterQuick, locate, MAX_IMAGE, toBase64, tabScrollStep, tabMouseDown, closeFromStrip, tabCloser, inTurn, tabSettler, openDoc, unsaved, diskAction, holdBehind, BEHIND_DIALOG, searchRunner, searchNote, matchRange,
   LINE_WIDTHS, readLineWidth, readZoom, stepZoom, wheelZoom, zoomKey, pngSize,
-  MAX_EXPORT_IMAGES, exportTitle, isPrintKey,
+  MAX_EXPORT_IMAGES, exportTitle, isPrintKey, isQuickKey, isSearchKey, appCommand, HELP, FEATURES,
 } from './logic.js';
 import { call, onHost, send } from './host.js';
 import { findDefinition, findFootnote, findHeading, linkTarget, onLinkClick } from './links.js';
@@ -62,6 +62,7 @@ function ask(text, buttons, field) {
   $('diagram-menu')?.hidePopover();
   closeQuick(false);
   closeSearch(false);
+  closeHelp(false);
   return new Promise((resolve) => {
     const m = $('modal');
     m.textContent = '';
@@ -186,6 +187,7 @@ function renderTabs() {
     d.setAttribute('aria-label', [tabTitle(t), t.dirty && 'unsaved', note?.toLowerCase()].filter(Boolean).join(', '));
     d.tabIndex = t === S.active ? 0 : -1;
     const x = el('span', 'x', t.dirty ? '●' : '×');
+    x.title = t === S.active ? 'Close tab (Ctrl+W)' : 'Close tab (middle-click)';
     x.setAttribute('aria-hidden', 'true');
     if (note) {
       const warn = el('span', 'warn', '!');
@@ -1373,9 +1375,7 @@ function buildArticles() {
       if (t === S.active) current = r;
     }
     const hint = box.querySelector('.card') ? 'Open a folder to see all articles' : 'No folder open.';
-    const b = el('button', 'primary', 'Open folder…');
-    b.onclick = pickFolder;
-    box.append(el('div', 'empty', hint), b);
+    box.append(el('div', 'empty', hint), openFolderButton());
     return settle();
   }
   if (!S.articles.length) box.append(el('div', 'empty', 'No Markdown files.'));
@@ -1401,20 +1401,26 @@ function shortDate(ms) {
   return d.toLocaleString(undefined, today ? { hour: 'numeric', minute: '2-digit' } : { month: 'short', day: 'numeric' });
 }
 
+function openFolderButton() {
+  const b = el('button', 'primary', 'Open folder…');
+  b.title = 'Open folder (Ctrl+Shift+O)';
+  b.onclick = pickFolder;
+  return b;
+}
+
 let treeSeq = 0;
 async function renderTree() {
   const seq = ++treeSeq;
   const box = $('files');
   if (!S.folder) {
-    const b = el('button', 'primary', 'Open folder…');
-    b.onclick = pickFolder;
-    box.replaceChildren(el('div', 'empty', 'No folder open.'), b);
+    box.replaceChildren(el('div', 'empty', 'No folder open.'), openFolderButton());
     return;
   }
   const head = el('div', 'root', baseName(S.folder));
   head.title = S.folder;
   const change = pressable(el('span', 'btn', 'change'), 'Change folder');
   change.dataset.key = 'change';
+  change.title = 'Change folder (Ctrl+Shift+O)';
   change.onclick = pickFolder;
   head.append(change);
   const list = el('div', 'tree');
@@ -1640,8 +1646,6 @@ function stopsAtTextBox(e) {
   return !(!(e.ctrlKey || e.metaKey) || e.altKey || /^([acvxyz0=+-]|Arrow\w+|Home|End|Backspace|Delete|Control|Shift)$/i.test(k));
 }
 
-const isQuickKey = (e) => (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'p';
-
 function initQuick() {
   $('quick-input').oninput = () => drawQuick();
   $('quick').onmousedown = (e) => {
@@ -1774,8 +1778,6 @@ function searchKey(e) {
   e.stopPropagation();
 }
 
-const isSearchKey = (e) => (e.ctrlKey || e.metaKey) && !e.altKey && e.shiftKey && e.key.toLowerCase() === 'f';
-
 function initSearch() {
   $('search-input').oninput = runSearch;
   $('search').onmousedown = (e) => {
@@ -1783,6 +1785,80 @@ function initSearch() {
     // Typing stays in the text box; the list's scrollbar still drags.
     if (e.target !== $('search-input')) e.preventDefault();
   };
+}
+
+/* ---------- help ---------- */
+const REPO_URL = 'https://github.com/mooky/emde';
+let help = null; // the open view
+
+function initHelp(version) {
+  const body = $('help-body');
+  const section = (title, ...content) => {
+    const s = el('section');
+    s.append(el('h3', null, title), ...content);
+    body.append(s);
+  };
+  for (const { title, rows } of HELP) {
+    const list = el('dl');
+    for (const [keys, what] of rows) {
+      const dt = el('dt');
+      for (const k of keys) dt.append(el('kbd', null, k), ' ');
+      list.append(dt, el('dd', null, what));
+    }
+    section(title, list);
+  }
+  const features = el('ul');
+  features.append(...FEATURES.map((f) => el('li', null, f)));
+  section('Features', features);
+  const link = el('a', null, REPO_URL);
+  link.href = REPO_URL;
+  // The page never navigates: the address goes to the default browser.
+  link.onclick = (e) => {
+    e.preventDefault();
+    send('open_external', { url: REPO_URL });
+  };
+  section('About', el('p', null, `emde ${version}`), el('p', null, 'MIT License'), link);
+  $('help-btn').onmousedown = (e) => e.preventDefault(); // keep the editor focused
+  $('help-btn').onclick = openHelp;
+  $('help-close').onclick = () => closeHelp();
+  $('help').onmousedown = (e) => {
+    if (e.target !== $('help')) return;
+    e.preventDefault();
+    closeHelp();
+  };
+  // CodeMirror's find panel has no tooltips of its own.
+  const tips = { next: 'Find next (Enter, F3)', prev: 'Find previous (Shift+Enter, Shift+F3)', close: 'Close (Esc)' };
+  $('editor').addEventListener('mouseover', (e) => {
+    const b = e.target.closest?.('.cm-search button[name]');
+    if (b && tips[b.name]) b.title = tips[b.name];
+  });
+}
+
+function openHelp() {
+  if (help || !$('modal').hidden) return;
+  closeQuick(false);
+  closeSearch(false);
+  for (const id of ['theme', 'file-menu', 'diagram-menu']) $(id).hidePopover();
+  help = { release: holdBehind(BEHIND_DIALOG.map($)) };
+  $('help').hidden = false;
+  $('help-body').scrollTop = 0;
+  $('help-body').focus(); // the arrow and page keys scroll it
+}
+
+function closeHelp(refocus = true) {
+  if (!help) return;
+  help.release(); // before the editor is focused
+  help = null;
+  $('help').hidden = true;
+  if (refocus) view.focus();
+}
+
+// Every key while help is open: nothing reaches the app's or WebView2's shortcuts.
+function helpKey(e) {
+  if (e.key === 'Escape') closeHelp();
+  else if (!stopsAtTextBox(e) || e.key === 'Tab') return;
+  e.preventDefault();
+  e.stopPropagation();
 }
 
 /* ---------- session persistence ---------- */
@@ -1956,6 +2032,7 @@ async function init() {
   initSearch();
 
   const startup = await call('startup');
+  initHelp(startup.version);
   await restoreSession();
   setTheme(S.theme); // before 'ready', so the window is first shown in the chosen theme
   setDiagramTheme(S.diagrams);
@@ -2010,13 +2087,22 @@ function onKey(e) {
   if (isPrintKey(e)) {
     e.preventDefault();
     e.stopPropagation();
-    if ($('modal').hidden && !quick && !search && !e.repeat) runExport('print');
+    if ($('modal').hidden && !quick && !search && !help && !e.repeat) runExport('print');
+    return;
+  }
+  if (k === 'F1' && !mod && !e.altKey) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.repeat) return;
+    if (help) closeHelp();
+    else openHelp();
     return;
   }
   if (!$('modal').hidden) {
     if (isQuickKey(e) || isSearchKey(e)) e.preventDefault(); // WebView2 would print
     return;
   }
+  if (help) return helpKey(e);
   if (quick) return quickKey(e);
   if (search) return searchKey(e);
   if (isSearchKey(e)) {
@@ -2045,34 +2131,34 @@ function onKey(e) {
     e.preventDefault();
     return;
   }
-  if (!mod) return;
-  const lk = k.toLowerCase();
-  let handled = true;
-  if (lk === 'o' && e.shiftKey) pickFolder();
-  else if (lk === 'o') doOpen();
-  else if (lk === 's' && e.shiftKey) saveTab(S.active, { as: true });
-  else if (lk === 's') saveTab(S.active);
-  else if (lk === 'e' && e.shiftKey) openDiagramMenu();
-  else if (lk === 'n') newTab();
-  else if (lk === 'w') closeTab(S.active);
-  else if (lk === '/') toggleSource();
-  else if (lk === 'l' && e.shiftKey) toggleSidebar();
-  else if (lk === ',' && !e.altKey) $('theme').togglePopover();
-  else if (lk === 'd' && e.shiftKey) chooseTheme(THEMES[(THEMES.indexOf(S.theme) + 1) % THEMES.length]);
-  else if (lk === 'tab' || k === 'Tab') {
-    const i = S.tabs.indexOf(S.active);
-    const n = S.tabs.length;
-    activate(S.tabs[(i + (e.shiftKey ? n - 1 : 1)) % n]);
-  } else if (k === 'PageDown' || k === 'PageUp') {
-    const i = S.tabs.indexOf(S.active);
-    const n = S.tabs.length;
-    activate(S.tabs[(i + (k === 'PageUp' ? n - 1 : 1)) % n]);
-  } else handled = false;
-  if (handled) {
-    e.preventDefault();
-    e.stopPropagation();
-  }
+  const command = appCommand(e);
+  if (!command) return;
+  e.preventDefault();
+  e.stopPropagation();
+  COMMANDS[command]();
 }
+
+function stepTab(by) {
+  const n = S.tabs.length;
+  activate(S.tabs[(S.tabs.indexOf(S.active) + by + n) % n]);
+}
+
+// What each command in APP_KEYS does.
+const COMMANDS = {
+  openFolder: () => pickFolder(),
+  openFile: () => doOpen(),
+  saveAs: () => saveTab(S.active, { as: true }),
+  save: () => saveTab(S.active),
+  diagramMenu: () => openDiagramMenu(),
+  newTab: () => newTab(),
+  closeTab: () => closeTab(S.active),
+  toggleSource: () => toggleSource(),
+  toggleSidebar: () => toggleSidebar(),
+  viewSettings: () => $('theme').togglePopover(),
+  cycleTheme: () => chooseTheme(THEMES[(THEMES.indexOf(S.theme) + 1) % THEMES.length]),
+  prevTab: () => stepTab(-1),
+  nextTab: () => stepTab(1),
+};
 
 init();
 

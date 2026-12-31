@@ -25,6 +25,7 @@ A small, fast Markdown editor for Windows with live preview. It is a single `emd
 - **External changes** are picked up: unmodified tabs reload, and saving over a file that changed on disk asks first.
 - **Themes:** System, Light and Dark.
 - **Reading settings**, from the view menu in the status bar (`Ctrl+,`) and remembered: zoom from 50% to 200% (`Ctrl` with `+`, `-`, `0` or the mouse wheel), line width in the live view (Narrow, Normal, Wide or Full), and spell checking on or off.
+- **Help** (`F1`, or the `?` button in the status bar): every keyboard and mouse shortcut, the main features, and the version and licence.
 - **Slim title bar** holding the tabs and window buttons, with Windows 11 snap layouts.
 - **Drag and drop** files, folders and images onto the window.
 - **Paste images** (PNG, JPEG, GIF, WebP or BMP, up to 32 MB) into a saved document. Each is saved under a new name in the `assets` folder beside the document if there is one, else beside the document, and linked.
@@ -83,8 +84,11 @@ The themes are `default`, `base`, `dark`, `forest`, `neutral`, `neo`, `neo-dark`
 
 ### Keyboard shortcuts
 
+The main ones are below; press `F1` in emde for all of them.
+
 | Keys | Action |
 |:-----|:-------|
+| `F1` | Help |
 | `Ctrl+N` / `Ctrl+W` | New tab / close tab |
 | `Ctrl+O` / `Ctrl+Shift+O` | Open file / open folder |
 | `Ctrl+P` | Quick open: folder files and recent files and folders |
