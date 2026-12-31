@@ -49,7 +49,7 @@ const el = (tag, cls, text) => {
 
 const DRIVE_PATH = /^[a-zA-Z]:[\\/]/;
 
-export function imageUrl(src) {
+export function imageUrl(src, docDir = env.docDir) {
   let s = src.trim();
   if (s.startsWith('<') && s.endsWith('>')) s = s.slice(1, -1);
   if (/^data:image\//i.test(s)) return s;
@@ -62,8 +62,8 @@ export function imageUrl(src) {
   if (/^[\\/]{2}/.test(s)) return null; // only drive letter paths are loaded
   let full = s;
   if (!DRIVE_PATH.test(s)) {
-    if (!env.docDir) return null;
-    full = env.docDir.replace(/[\\/]+$/, '') + '\\' + s.replace(/^\.[\\/]/, '');
+    if (!docDir) return null;
+    full = docDir.replace(/[\\/]+$/, '') + '\\' + s.replace(/^\.[\\/]/, '');
   }
   full = full.replace(/\//g, '\\');
   if (!DRIVE_PATH.test(full)) return null;
@@ -315,8 +315,10 @@ function drawDiagram(wrap, r, src, dark) {
 let diagramFont;
 // The diagram as a file of its own: { svg, width, height }. Drawn again off screen, so that neither
 // zoom nor line width changes it, and it works while the source is showing.
-export async function diagramFile(src) {
-  const { dark, hand } = env;
+// `light` draws it for a white page whatever the app's theme, as export and printing do.
+export async function diagramFile(src, { light = false } = {}) {
+  const dark = !light && env.dark;
+  const { hand } = env;
   const r = await renderMermaid(src, dark, hand);
   if (!r.ok) throw new Error(r.error);
   let font = '';
@@ -324,7 +326,7 @@ export async function diagramFile(src) {
     font = await (diagramFont ??= call('diagram_font'));
     await document.fonts.load('16px Virgil');
   }
-  const wrap = el('div', 'cm-mmd cm-mmd-export');
+  const wrap = el('div', light ? 'cm-mmd cm-mmd-export cm-mmd-light' : 'cm-mmd cm-mmd-export');
   wrap.setAttribute('aria-hidden', 'true');
   document.body.append(wrap);
   try {
@@ -336,7 +338,7 @@ export async function diagramFile(src) {
       const b = svg.getBBox();
       svg.setAttribute('viewBox', `${b.x} ${b.y} ${b.width} ${b.height}`);
     }
-    const background = getComputedStyle(r.card ? wrap : document.body).backgroundColor;
+    const background = getComputedStyle(r.card || light ? wrap : document.body).backgroundColor;
     return exportSvg(svg, getComputedStyle, { background, font });
   } finally {
     wrap.remove();

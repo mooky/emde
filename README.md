@@ -12,6 +12,7 @@ A small, fast Markdown editor for Windows with live preview. It is a single `emd
 - **Table editing.** In a table `Tab` and `Shift+Tab` move from cell to cell, adding a row after the last one, and [shortcuts](#keyboard-shortcuts) add, remove and align columns and line up the pipes. A table that could be read two ways is left as it is: one with a pipe inside inline code that is not written `\|`, a row with more cells than the header or with no pipe at all, or quote markers that differ between its lines.
 - **Math.** `$…$` and `$$…$$` are typeset with KaTeX, offline; a formula it cannot typeset shows its source. A dollar next to a letter or digit on the outside, or a space on the inside, is plain text, so `$5 and $10` stays as written. A formula on more than one line needs `$$` at the start of a line and at the end of one, with no blank line between. Commands that link or load something (`\href`, `\url`, `\includegraphics`, `\html…`), macro definitions (`\def`, `\newcommand` and the like) and formulas over 5000 characters, or ones that would draw something very large, are not typeset.
 - **Mermaid diagrams**, rendered natively in flat black and white, hand drawn, or in [theme colours](#diagram-themes).
+- **Export and print**, from the view menu in the status bar: the whole document, unsaved edits included, as HTML or PDF, or to the printer (`Ctrl+Shift+P`). It is always in the light style, whatever the theme, zoom or line width. The HTML file is one self-contained page that works offline and runs no scripts. Raw HTML appears as text; comments and front matter are left out. Links other than web, mail, heading and relative ones become plain text, and relative links are text in a PDF or printout too. Local images are embedded (up to 32 MB each; SVG images as PNG), and remote images are left out.
 - **Tabs and one window.** Opening another file while emde is running adds a tab to the existing window.
 - **Sidebar** with a file tree, an article list with previews (sort by name or modified date) and a document outline.
 - **File actions** from the sidebar's context menu (right-click or `Shift+F10`): new file, new folder, rename, delete and Show in Explorer. Delete moves to the Recycle Bin after a confirmation; where it cannot, such as on a network or removable drive or for something too large for the bin, nothing is deleted. Open tabs follow a rename.
@@ -85,6 +86,7 @@ The themes are `default`, `base`, `dark`, `forest`, `neutral`, `neo`, `neo-dark`
 | `Ctrl+O` / `Ctrl+Shift+O` | Open file / open folder |
 | `Ctrl+P` | Quick open: folder files and recent files and folders |
 | `Ctrl+Shift+F` | Search in the open folder |
+| `Ctrl+Shift+P` | Print the document |
 | `Shift+F10` | File actions for the focused sidebar item |
 | `F2` / `Delete` | Rename, or move to the Recycle Bin, the focused sidebar item |
 | `Ctrl+S` / `Ctrl+Shift+S` | Save / save as |

@@ -2,12 +2,14 @@ import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { ensureSyntaxTree, syntaxTreeAvailable } from '@codemirror/language';
 import { baseExtensions, headings, modeComp, prefs } from './editor.js';
-import { diagramActions, diagramAt, diagramFile, env, refreshFx, revealFx, revealed, sourceMode } from './livepreview.js';
+import { diagramActions, diagramAt, diagramFile, env, imageUrl, refreshFx, revealFx, revealed, sourceMode } from './livepreview.js';
+import { DOC_CSS, exportBody, exportDocument } from './export.js';
 import { previewText } from './preview.js';
 import {
   IMG_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, normPath, openCaret,
   restoreTabs, sessionData, movedPath, holdTurns, addRecent, dropRecent, readRecent, quickItems, filterQuick, locate, MAX_IMAGE, toBase64, tabScrollStep, tabMouseDown, closeFromStrip, tabCloser, inTurn, tabSettler, openDoc, unsaved, diskAction, holdBehind, BEHIND_DIALOG, searchRunner, searchNote, matchRange,
   LINE_WIDTHS, readLineWidth, readZoom, stepZoom, wheelZoom, zoomKey, pngSize,
+  MAX_EXPORT_IMAGES, exportTitle, isPrintKey,
 } from './logic.js';
 import { call, onHost, send } from './host.js';
 import { findDefinition, findFootnote, findHeading, linkTarget, onLinkClick } from './links.js';
@@ -878,6 +880,10 @@ function initThemeMenu() {
     b.onclick = () => {
       // The menu stays open for another step.
       if (b.dataset.zoom) return zoomBy(Number(b.dataset.zoom));
+      if (b.dataset.export) {
+        menu.hidePopover();
+        return runExport(b.dataset.export);
+      }
       if (b.dataset.theme) chooseTheme(b.dataset.theme);
       else {
         if (b.dataset.diagrams) setDiagramTheme(b.dataset.diagrams);
@@ -985,6 +991,124 @@ function initDiagramActions() {
   document.body.append(menu);
   diagramActions.run = runDiagram;
   diagramActions.menu = showDiagramMenu;
+}
+
+/* ---------- export and print ---------- */
+const PRINT_ROOT = 'print-root';
+// The window's title is the PDF's, and the name the print dialog suggests.
+function removePrintRoot() {
+  $(PRINT_ROOT)?.remove();
+  document.title = 'emde';
+}
+
+// An SVG image drawn as a PNG, so that whatever else the file holds stays behind.
+async function rasterized(url) {
+  const img = new Image();
+  img.src = url;
+  await img.decode();
+  const width = img.naturalWidth || 300;
+  const height = img.naturalHeight || 150;
+  const canvas = document.createElement('canvas');
+  Object.assign(canvas, pngSize(width, height));
+  canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+  return { url: canvas.toDataURL('image/png'), width };
+}
+
+// The pictures of the document in `docDir`, read through the same path checks as those on screen.
+function imageLoader(docDir) {
+  const seen = new Map();
+  let total = 0;
+  const load = async (src) => {
+    let url = imageUrl(src, docDir);
+    if (!url) return null;
+    if (!url.startsWith('data:')) {
+      const r = await call('export_image', { path: url.slice(url.indexOf('/file/') + 6) });
+      if (!r.ok) return null;
+      url = r.url;
+    }
+    try {
+      return /^data:image\/svg\+xml/i.test(url) ? await rasterized(url) : { url };
+    } catch {
+      return null;
+    }
+  };
+  return async (src) => {
+    if (!seen.has(src)) seen.set(src, await load(src));
+    const found = seen.get(src);
+    // Each use is written out again, so each one counts.
+    if (!found || total + found.url.length > MAX_EXPORT_IMAGES) return null;
+    total += found.url.length;
+    return found;
+  };
+}
+
+async function drawnDiagram(src) {
+  try {
+    const { svg, width, height } = await diagramFile(src, { light: true });
+    return { url: `data:image/svg+xml;base64,${toBase64(new TextEncoder().encode(svg))}`, width, height };
+  } catch {
+    return null; // its source is shown instead
+  }
+}
+
+// Puts the document in the page, where only printing shows it, and waits until it can be drawn.
+async function showPrintRoot(body) {
+  removePrintRoot();
+  const root = el('div', 'emde-doc');
+  root.id = PRINT_ROOT;
+  root.setAttribute('aria-hidden', 'true');
+  root.inert = true;
+  root.innerHTML = body; // from exportBody, which escapes everything the document says
+  // Printed from the app's page, a relative link would point into the app. It stays as text.
+  for (const a of root.querySelectorAll('a[href]')) if (!/^(https?:|mailto:|#)/i.test(a.getAttribute('href'))) a.removeAttribute('href');
+  document.body.append(root);
+  await Promise.all([...root.querySelectorAll('img')].map((i) => i.decode().catch(() => {})));
+  root.getBoundingClientRect(); // lays it out, which asks for the fonts
+  await document.fonts.ready;
+}
+
+// `kind` is 'html', 'pdf' or 'print'. The document is the active one as it is now, saved or not.
+async function runExport(kind) {
+  if (exporting) return; // one save dialog at a time
+  exporting = true;
+  const t = S.active;
+  const state = view.state;
+  const doc = t.path || '';
+  const what = kind === 'print' ? 'print' : 'export';
+  try {
+    note(kind === 'print' ? 'Preparing to print…' : 'Preparing export…');
+    const { html, math, missing } = await exportBody(state, { image: imageLoader(doc ? dirName(doc) : ''), diagram: drawnDiagram });
+    const left = missing ? ` (${missing} image${missing === 1 ? '' : 's'} or diagram${missing === 1 ? '' : 's'} not included)` : '';
+    let r;
+    if (kind === 'html') {
+      const file = exportDocument({ title: exportTitle(doc), body: html, mathCss: math ? await call('math_css') : '' });
+      r = await call('export_html', { doc, html: file });
+    } else {
+      await showPrintRoot(html);
+      document.title = exportTitle(doc);
+      if (kind === 'print') {
+        note(`Printing${left}`);
+        window.print(); // the print root stays until the dialog is done with it
+        return;
+      }
+      r = await call('export_pdf', { doc });
+      removePrintRoot();
+    }
+    if (!r.ok) throw new Error(r.error);
+    if (r.saved) note(`Exported${left}`);
+    else note('');
+  } catch (e) {
+    removePrintRoot();
+    report(`Could not ${what} the document: ${e.message}.`);
+  } finally {
+    exporting = false;
+  }
+}
+
+function initExport() {
+  const style = el('style', null, DOC_CSS);
+  document.head.append(style);
+  window.addEventListener('afterprint', removePrintRoot);
 }
 
 /* ---------- file actions ---------- */
@@ -1816,6 +1940,7 @@ async function init() {
   initZoomWheel();
   initFileActions();
   initDiagramActions();
+  initExport();
   initQuick();
   initSearch();
 
@@ -1868,6 +1993,13 @@ function onKey(e) {
     e.preventDefault();
     e.stopPropagation();
     zoomBy(zoom);
+    return;
+  }
+  // Before anything else looks at it: left alone, WebView2 would open the print dialog on the app.
+  if (isPrintKey(e)) {
+    e.preventDefault();
+    e.stopPropagation();
+    if ($('modal').hidden && !quick && !search && !e.repeat) runExport('print');
     return;
   }
   if (!$('modal').hidden) {

@@ -337,6 +337,16 @@ export async function restoreTabs(session, readFile, readRecovery) {
   return { tabs, active, unread, lost, refused };
 }
 
+/* ---- export and print ---- */
+
+// The most image data one exported document may carry, in characters of `data:` URLs.
+export const MAX_EXPORT_IMAGES = 96 << 20;
+
+export const isPrintKey = (e) => (e.ctrlKey || e.metaKey) && !e.altKey && e.shiftKey && e.key.toLowerCase() === 'p';
+
+// The name shown in the file's title bar: the document's, without its folder or extension.
+export const exportTitle = (path) => (path ? baseName(path).replace(/(?!^)\.[^.]*$/, '') : 'Untitled');
+
 /* ---- quick open ---- */
 
 // Recently opened files and folders, the newest first: `{ path }`, or `{ path, dir: true }` for a folder.

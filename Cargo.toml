@@ -16,6 +16,7 @@ windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Syst
 # Already compiled in through wry and tao. Used for a delete that can only go to the Recycle Bin.
 windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
 windows-core = "=0.62.2" # what `windows::core::implement` expands to
+webview2-com = "=0.39.1" # already compiled in through wry; used for WebView2's PrintToPdf
 
 [profile.release]
 opt-level = "s"
