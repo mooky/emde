@@ -118,72 +118,79 @@ fn search_within(folder: &str, query: &str, open: &Value, mut budget: u64, cance
     let mut total = 0;
     let (mut large, mut online, mut not_text, mut unreadable) = (0, 0, 0, 0);
     let (mut more_lines, mut more_files) = (false, false);
-    let complete = needle.trim().is_empty()
-        || walk_folder(&root, |entry, kind| {
-            if cancelled() {
-                return false;
-            }
-            // Not a link: `is_file` is false for those.
-            if !kind.is_file() || !is_md_like(&entry.file_name().to_string_lossy()) {
-                return true;
-            }
-            let at = entry.path();
-            let Ok(rel) = at.strip_prefix(&root).map(Path::to_string_lossy) else { return true };
-            let path = format!("{}\\{rel}", folder.trim_end_matches(['\\', '/']));
-            let read;
-            let text = match unsaved.get(&key(&path)) {
-                Some(text) => *text,
-                None => {
-                    // From the folder listing, so that nothing is opened to learn it.
-                    let Ok(meta) = entry.metadata() else {
-                        unreadable += 1;
-                        return true;
-                    };
-                    if is_online_only(meta.file_attributes()) {
-                        online += 1;
-                        return true;
-                    }
-                    if meta.len() > MAX_FILE {
-                        large += 1;
-                        return true;
-                    }
-                    if meta.len() > budget {
-                        more_files = true;
-                        return false;
-                    }
-                    let mut bytes = Vec::new();
-                    // One byte over the limit tells a file that has grown since it was listed.
-                    if std::fs::File::open(&at).and_then(|f| f.take(MAX_FILE + 1).read_to_end(&mut bytes)).is_err() {
-                        unreadable += 1;
-                        return true;
-                    }
-                    budget = budget.saturating_sub(bytes.len() as u64);
-                    if bytes.len() as u64 > MAX_FILE {
-                        large += 1;
-                        return true;
-                    }
-                    let Some((text, _)) = decode(bytes) else {
-                        not_text += 1;
-                        return true;
-                    };
-                    read = text;
-                    &read
+    // Nothing more is read once this is set. The walk goes on, so that what it leaves out is still said.
+    let mut done = false;
+    let walk = |entry: &std::fs::DirEntry, kind: std::fs::FileType| {
+        if cancelled() {
+            return false;
+        }
+        if done {
+            return true;
+        }
+        // Not a link: `is_file` is false for those.
+        if !kind.is_file() || !is_md_like(&entry.file_name().to_string_lossy()) {
+            return true;
+        }
+        let at = entry.path();
+        let Ok(rel) = at.strip_prefix(&root).map(Path::to_string_lossy) else { return true };
+        let path = format!("{}\\{rel}", folder.trim_end_matches(['\\', '/']));
+        let read;
+        let text = match unsaved.get(&key(&path)) {
+            Some(text) => *text,
+            None => {
+                // From the folder listing, so that nothing is opened to learn it.
+                let Ok(meta) = entry.metadata() else {
+                    unreadable += 1;
+                    return true;
+                };
+                if is_online_only(meta.file_attributes()) {
+                    online += 1;
+                    return true;
                 }
-            };
-            let room = MAX_LINES - total;
-            let (lines, more) = matches(text, &needle, room.min(MAX_FILE_LINES));
-            // No room left, and here is one more.
-            if room == 0 {
-                more_lines |= more;
-                return !more;
+                if meta.len() > MAX_FILE {
+                    large += 1;
+                    return true;
+                }
+                if meta.len() > budget {
+                    more_files = true;
+                    done = true;
+                    return true;
+                }
+                let mut bytes = Vec::new();
+                // One byte over the limit tells a file that has grown since it was listed.
+                if std::fs::File::open(&at).and_then(|f| f.take(MAX_FILE + 1).read_to_end(&mut bytes)).is_err() {
+                    unreadable += 1;
+                    return true;
+                }
+                budget = budget.saturating_sub(bytes.len() as u64);
+                if bytes.len() as u64 > MAX_FILE {
+                    large += 1;
+                    return true;
+                }
+                let Some((text, _)) = decode(bytes) else {
+                    not_text += 1;
+                    return true;
+                };
+                read = text;
+                &read
             }
+        };
+        let room = MAX_LINES - total;
+        let (lines, more) = matches(text, &needle, room.min(MAX_FILE_LINES));
+        // No room left, and here is one more.
+        if room == 0 {
             more_lines |= more;
-            if !lines.is_empty() {
-                total += lines.len();
-                files.push((key(&rel), json!({ "path": path, "name": rel, "lines": lines, "more": more })));
-            }
-            true
-        });
+            done = more;
+            return true;
+        }
+        more_lines |= more;
+        if !lines.is_empty() {
+            total += lines.len();
+            files.push((key(&rel), json!({ "path": path, "name": rel, "lines": lines, "more": more })));
+        }
+        true
+    };
+    let (complete, folders) = if needle.trim().is_empty() { (true, 0) } else { walk_folder(&root, walk) };
     if cancelled() {
         return stopped();
     }
@@ -191,9 +198,8 @@ fn search_within(folder: &str, query: &str, open: &Value, mut budget: u64, cance
     json!({
         "ok": true,
         "files": files.into_iter().map(|f| f.1).collect::<Vec<_>>(),
-        // A walk stopped because the list was full is not one with files left unlooked at for any other reason.
-        "truncated": { "results": more_lines, "files": more_files || (!complete && !more_lines) },
-        "skipped": { "large": large, "online": online, "notText": not_text, "unreadable": unreadable },
+        "truncated": { "results": more_lines, "files": more_files || !complete },
+        "skipped": { "large": large, "online": online, "notText": not_text, "unreadable": unreadable, "folders": folders },
     })
 }
 
@@ -290,7 +296,7 @@ mod tests {
         let r = run(t.path(), "needle");
         assert_eq!(names(&r), ["bom.md"]);
         assert_eq!(r["files"][0]["lines"][0]["col"], 0);
-        assert_eq!(r["skipped"], json!({ "large": 1, "online": 0, "notText": 3, "unreadable": 0 }));
+        assert_eq!(r["skipped"], json!({ "large": 1, "online": 0, "notText": 3, "unreadable": 0, "folders": 0 }));
     }
 
     #[test]
@@ -358,6 +364,65 @@ mod tests {
         let r = search_within(t.path().to_str().unwrap(), "needle", &Value::Null, 8, &|| false);
         assert_eq!(names(&r), ["a.md"]);
         assert_eq!(r["truncated"]["files"], true);
+    }
+
+    #[test]
+    fn too_deep_is_still_said_when_there_are_more_matches_than_shown() {
+        // One file with more matches than are shown for it, then more than are shown in all.
+        for files in [1, MAX_LINES / MAX_FILE_LINES + 2] {
+            let t = TempDir::new();
+            for i in 0..files {
+                t.file(&format!("f{i:02}.md"), "needle\n".repeat(MAX_FILE_LINES + 1));
+            }
+            t.file(r"1\2\3\4\5\6\7\8\9\deep.md", "needle");
+            assert_eq!(run(t.path(), "needle")["truncated"], json!({ "results": true, "files": true }), "{files}");
+        }
+    }
+
+    /// A folder whose listing is denied to everyone until this is dropped.
+    struct Unlistable(PathBuf);
+
+    impl Unlistable {
+        fn new(dir: PathBuf) -> Self {
+            let guard = Unlistable(dir);
+            guard.icacls(&["/deny", "*S-1-1-0:(RD)"]);
+            assert!(std::fs::read_dir(&guard.0).is_err());
+            guard
+        }
+
+        fn icacls(&self, args: &[&str]) {
+            let out = std::process::Command::new("icacls").arg(&self.0).args(args).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
+    }
+
+    impl Drop for Unlistable {
+        fn drop(&mut self) {
+            self.icacls(&["/remove:d", "*S-1-1-0"]);
+        }
+    }
+
+    #[test]
+    fn folders_that_cannot_be_read_are_counted() {
+        let t = TempDir::new();
+        t.file("a.md", "needle");
+        t.file(r"locked\in.md", "needle");
+        t.file(r"sub\locked\in.md", "needle");
+        t.file(r"sub\ok.md", "needle");
+        let _locked = [r"locked", r"sub\locked"].map(|d| Unlistable::new(t.path().join(d)));
+        let r = run(t.path(), "needle");
+        assert_eq!(names(&r), ["a.md", r"sub\ok.md"]);
+        assert_eq!(r["skipped"]["folders"], 2);
+        assert_eq!(r["truncated"], json!({ "results": false, "files": false }));
+        // Still counted when the list fills, or the reading ends, before the walk gets to them.
+        let r = search_within(t.path().to_str().unwrap(), "needle", &Value::Null, 1, &|| false);
+        assert_eq!(r["skipped"]["folders"], 2);
+        for i in 0..MAX_LINES / MAX_FILE_LINES + 1 {
+            t.file(&format!("f{i:02}.md"), "needle\n".repeat(MAX_FILE_LINES));
+        }
+        let r = run(t.path(), "needle");
+        assert_eq!(r["truncated"], json!({ "results": true, "files": false }));
+        assert_eq!(r["skipped"]["folders"], 2);
     }
 
     #[test]

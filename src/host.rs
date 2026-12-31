@@ -407,17 +407,21 @@ pub(crate) const SKIP_DIRS: [&str; 2] = ["node_modules", "target"];
 
 /// Visits the files of the folder `root`, leaving out hidden ones and `SKIP_DIRS`. Bounded in depth and
 /// entry count; links/junctions are not followed. `visit` returns false to stop. Returns false if
-/// anything was not visited.
-pub(crate) fn walk_folder(root: &Path, mut visit: impl FnMut(&std::fs::DirEntry, std::fs::FileType) -> bool) -> bool {
+/// anything was left out by those bounds or by stopping, and the number of folders that could not be read.
+pub(crate) fn walk_folder(root: &Path, mut visit: impl FnMut(&std::fs::DirEntry, std::fs::FileType) -> bool) -> (bool, usize) {
     let mut complete = true;
+    let mut unreadable = 0;
     let mut stack = vec![(root.to_path_buf(), 0)];
     let mut seen = 0;
     while let Some((dir, depth)) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            unreadable += 1;
+            continue;
+        };
         for e in rd.flatten() {
             seen += 1;
             if seen > 20_000 {
-                return false;
+                return (false, unreadable);
             }
             let name = e.file_name().to_string_lossy().to_string();
             let Ok(ft) = e.file_type() else { continue };
@@ -431,11 +435,11 @@ pub(crate) fn walk_folder(root: &Path, mut visit: impl FnMut(&std::fs::DirEntry,
                     complete = false;
                 }
             } else if !visit(&e, ft) {
-                return false;
+                return (false, unreadable);
             }
         }
     }
-    complete
+    (complete, unreadable)
 }
 
 /// Markdown files under `root` with modification times, for the Articles view. Quick open also wants
