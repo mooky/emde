@@ -122,6 +122,21 @@ body.nosidebar #sidebar { display: none; }
 #modal p { margin: 0 0 16px; max-height: calc(100vh - 120px); overflow-y: auto; white-space: pre-line; overflow-wrap: anywhere; }
 #modal .row { display: flex; gap: 8px; justify-content: flex-end; }
 
+/* ---- quick open ---- */
+#quick { position: fixed; inset: 0; background: rgba(0,0,0,.2); display: flex; align-items: flex-start; justify-content: center; padding: 48px 16px 16px; z-index: 10; }
+#quick[hidden] { display: none; }
+#quick .box { display: flex; flex-direction: column; width: 560px; max-width: 100%; max-height: min(440px, 100%); padding: 8px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 30px rgba(0,0,0,.3); }
+#quick-input { flex: none; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 5px 9px; }
+#quick-list { overflow-y: auto; margin-top: 6px; font-size: 13px; scrollbar-width: thin; scrollbar-color: var(--thumb) transparent; }
+#quick-list .opt { display: flex; align-items: baseline; gap: 10px; padding: 4px 9px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
+#quick-list .opt:hover { background: var(--hover); }
+#quick-list .opt[aria-selected="true"] { background: var(--on); }
+#quick-list .t { max-width: 70%; overflow: hidden; text-overflow: ellipsis; }
+#quick-list .where { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12px; }
+#quick-list .kind { color: var(--muted); font-size: 11px; }
+#quick-note { padding: 4px 9px 0; color: var(--muted); font-size: 12px; }
+#quick-note:empty { display: none; }
+
 /* ---- editor ---- */
 .cm-editor { height: 100%; background: var(--bg); color: var(--fg); }
 .cm-editor.cm-focused { outline: none; }

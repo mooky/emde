@@ -6,7 +6,7 @@ import { env, refreshFx, revealFx, revealed, sourceMode } from './livepreview.js
 import { previewText } from './preview.js';
 import {
   IMG_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
-  restoreTabs, sessionData, MAX_IMAGE, toBase64, tabScrollStep, tabMouseDown, closeFromStrip, tabCloser, inTurn, tabSettler, openDoc, unsaved, diskAction, holdBehind, BEHIND_DIALOG,
+  restoreTabs, sessionData, addRecent, dropRecent, readRecent, quickItems, filterQuick, locate, MAX_IMAGE, toBase64, tabScrollStep, tabMouseDown, closeFromStrip, tabCloser, inTurn, tabSettler, openDoc, unsaved, diskAction, holdBehind, BEHIND_DIALOG,
 } from './logic.js';
 import { call, onHost, send } from './host.js';
 import { onLinkClick } from './links.js';
@@ -35,6 +35,9 @@ const S = {
   sideWidth: 260,
   sort: 'name',
   articles: [],
+  textFiles: [], // the folder's other files that emde opens
+  listing: false, // the folder's files are not known yet
+  recent: [],
   shownArticle: '',
   expanded: new Set(),
 };
@@ -49,6 +52,7 @@ let view;
 let dismiss; // answers the open dialog as cancelled
 function ask(text, buttons) {
   dismiss?.();
+  closeQuick(false);
   return new Promise((resolve) => {
     const m = $('modal');
     m.textContent = '';
@@ -451,6 +455,7 @@ async function writeTab(t, { as = false, auto = false, seen = null, tries = 0 } 
     if (!auto) await ask(`Could not save: ${r.error}`, ['OK']);
     return false;
   }
+  if (t.fresh || t.path !== path) remember(path);
   t.path = path;
   t.mtime = r.mtime;
   t.disk = null;
@@ -600,7 +605,10 @@ function addPathTab(t) {
 
 async function openPath(path, { quiet = false } = {}) {
   const ex = showOpen(path);
-  if (ex) return ex;
+  if (ex) {
+    if (!ex.fresh) remember(ex.path);
+    return ex;
+  }
   const r = await call('read_file', { path });
   if (!r.ok) {
     if (!quiet) openFailed(path, r.error);
@@ -608,6 +616,7 @@ async function openPath(path, { quiet = false } = {}) {
   }
   const t = makeTab({ path, text: r.text, eol: r.text.includes('\r\n') ? '\r\n' : '\n', bom: r.bom, mtime: r.mtime });
   t.state = t.state.update({ selection: { anchor: openCaret(t.state.doc, 0) } }).state;
+  remember(path);
   return addPathTab(t);
 }
 
@@ -620,6 +629,7 @@ async function openNew(path) {
 }
 
 async function handlePaths(paths) {
+  if (paths.length) closeQuick();
   for (const p of paths) {
     const st = await call('stat', { path: p });
     if (!st.exists) await openNew(p);
@@ -695,6 +705,9 @@ async function setFolder(path) {
   S.folder = path;
   S.expanded = new Set([path]);
   S.articles = [];
+  S.textFiles = [];
+  S.listing = true;
+  remember(path, true);
   setSidebar(true, S.sideMode === 'articles' ? 'articles' : 'files');
   send('watch_folder', { path });
   await refreshFolder();
@@ -799,8 +812,12 @@ async function refreshFolder() {
   const folder = S.folder;
   const list = folder ? await call('list_articles', { path: folder }) : [];
   if (seq !== folderSeq) return;
-  followRenames(S.articles, list);
-  S.articles = list;
+  S.listing = false;
+  const articles = list.filter((f) => !f.plain);
+  followRenames(S.articles, articles);
+  S.articles = articles;
+  S.textFiles = list.filter((f) => f.plain);
+  updateQuick();
   renderArticles();
   await renderTree();
 }
@@ -1037,6 +1054,129 @@ function buildOutline() {
   });
 }
 
+/* ---------- quick open ---------- */
+const QUICK_ROWS = 100; // the rest are reached by typing, which keeps a large folder quick
+let quick = null; // the open list
+
+function remember(path, dir = false) {
+  S.recent = addRecent(S.recent, path, dir);
+  scheduleSession();
+}
+
+function openQuick() {
+  if ($('theme').matches(':popover-open')) $('theme').hidePopover();
+  quick = { items: [], shown: [], at: 0, back: document.activeElement, release: holdBehind(BEHIND_DIALOG.map($)) };
+  $('quick-input').value = '';
+  $('quick').hidden = false;
+  $('quick-input').focus();
+  updateQuick();
+}
+
+function closeQuick(refocus = true) {
+  if (!quick) return;
+  const { back, release } = quick;
+  quick = null;
+  $('quick').hidden = true;
+  release(); // before anything behind is focused
+  if (!refocus) return;
+  if (back?.isConnected && back !== document.body) back.focus();
+  else view.focus();
+}
+
+// Takes what is known now. The folder's listing is the one already in memory.
+function updateQuick() {
+  if (!quick) return;
+  const selected = quick.shown[quick.at]?.path;
+  quick.items = quickItems(S.recent, S.folder, [...S.articles, ...S.textFiles].map((f) => f.path));
+  drawQuick(selected);
+}
+
+function drawQuick(selected) {
+  const { shown, total } = filterQuick(quick.items, $('quick-input').value, QUICK_ROWS);
+  quick.shown = shown;
+  // File and folder names go in as text, never as markup.
+  const rows = shown.map((x, i) => {
+    const row = el('div', 'opt');
+    row.id = `quick-${i}`;
+    row.title = x.path;
+    row.setAttribute('role', 'option');
+    row.append(el('span', 't', x.name), el('span', 'where', x.where));
+    if (x.recent) row.append(el('span', 'kind', x.dir ? 'recent folder' : 'recent'));
+    row.onclick = () => chooseQuick(i);
+    return row;
+  });
+  $('quick-list').replaceChildren(...rows);
+  $('quick-note').textContent = S.listing
+    ? 'Reading the folder…'
+    : !quick.items.length
+      ? 'Nothing opened yet. Open a folder to list its files.'
+      : !total
+        ? 'No matches.'
+        : total > shown.length
+          ? `Showing ${shown.length} of ${total}. Type to narrow the list.`
+          : '';
+  selectQuick(Math.max(0, shown.findIndex((x) => x.path === selected)));
+}
+
+function selectQuick(i) {
+  const rows = $('quick-list').children;
+  rows[quick.at]?.setAttribute('aria-selected', 'false');
+  quick.at = i;
+  const row = rows[i];
+  if (!row) return $('quick-input').removeAttribute('aria-activedescendant');
+  row.setAttribute('aria-selected', 'true');
+  $('quick-input').setAttribute('aria-activedescendant', row.id);
+  row.scrollIntoView({ block: 'nearest' });
+}
+
+async function chooseQuick(i) {
+  const x = quick.shown[i];
+  if (!x) return;
+  closeQuick();
+  if (!x.dir && showOpen(x.path)) return openPath(x.path);
+  const found = await locate(x.path, (path) => call('stat', { path }), (path) => call('gone', { path }));
+  if (found === 'file') return openPath(x.path);
+  if (found === 'folder') return setFolder(x.path);
+  if (found === 'unavailable') return report(`${x.name} cannot be reached right now.${x.recent ? ' It stays in the recent list.' : ''}`);
+  S.recent = dropRecent(S.recent, x.path);
+  scheduleSession();
+  refreshFolder();
+  report(`${x.name} is no longer there.${x.recent ? ' It was removed from the recent list.' : ''}`);
+}
+
+// Every key while the list is open: nothing reaches the app's or WebView2's shortcuts.
+function quickKey(e) {
+  const k = e.key;
+  if (e.isComposing) return;
+  const n = quick.shown.length;
+  const move = {
+    ArrowDown: () => (quick.at + 1) % n,
+    ArrowUp: () => (quick.at + n - 1) % n,
+    PageDown: () => Math.min(n - 1, quick.at + 10),
+    PageUp: () => Math.max(0, quick.at - 10),
+  }[k];
+  if (k === 'Escape' || (isQuickKey(e) && !e.repeat)) closeQuick();
+  else if (k === 'Enter') chooseQuick(quick.at);
+  else if (move && !e.ctrlKey) {
+    if (n) selectQuick(move());
+  } else if (k !== 'Tab' && !(/^F\d+$/.test(k) && !e.altKey)) {
+    // The text box keeps its editing keys, and zoom still works. AltGr arrives as Ctrl+Alt.
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || /^([acvxyz0=+-]|Arrow\w+|Home|End|Backspace|Delete|Control|Shift)$/i.test(k)) return;
+  }
+  e.preventDefault();
+  e.stopPropagation();
+}
+
+const isQuickKey = (e) => (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'p';
+
+function initQuick() {
+  $('quick-input').oninput = () => drawQuick();
+  $('quick').onmousedown = (e) => {
+    if (e.target === $('quick')) closeQuick();
+    if (e.target !== $('quick-input')) e.preventDefault(); // typing stays in the text box
+  };
+}
+
 /* ---------- session persistence ---------- */
 let sessTimer = 0;
 function scheduleSession() {
@@ -1057,6 +1197,7 @@ function sessionJson() {
       source: S.source,
       autosave: S.autosave,
       expanded: [...S.expanded],
+      recent: S.recent,
     }, S.unread),
   );
 }
@@ -1094,7 +1235,9 @@ async function restoreSession() {
   S.source = !!s.source;
   S.autosave = s.autosave !== false;
   S.folder = s.folder || null;
+  S.listing = !!S.folder;
   S.expanded = new Set(s.expanded || []);
+  S.recent = readRecent(s.recent);
   S.sidebar = !!s.sidebar;
   S.sideMode = SIDE_MODES.includes(s.sideMode) ? s.sideMode : 'files';
   S.sort = s.sort === 'modified' ? 'modified' : 'name';
@@ -1156,6 +1299,7 @@ async function init() {
   $('new-tab').onmousedown = (e) => e.preventDefault(); // keep the editor focused
   $('new-tab').onclick = () => newTab();
   initThemeMenu();
+  initQuick();
 
   const startup = await call('startup');
   await restoreSession();
@@ -1197,7 +1341,17 @@ async function init() {
 function onKey(e) {
   const k = e.key;
   const mod = e.ctrlKey || e.metaKey;
-  if (!$('modal').hidden) return;
+  if (!$('modal').hidden) {
+    if (isQuickKey(e)) e.preventDefault(); // WebView2 would print
+    return;
+  }
+  if (quick) return quickKey(e);
+  if (isQuickKey(e)) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!e.repeat) openQuick();
+    return;
+  }
   if (k === 'F6' && !mod) {
     e.preventDefault();
     cycleRegion(e.shiftKey);

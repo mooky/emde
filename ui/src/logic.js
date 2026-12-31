@@ -310,3 +310,61 @@ export async function restoreTabs(session, readFile, readRecovery) {
   }
   return { tabs, active, unread, lost, refused };
 }
+
+/* ---- quick open ---- */
+
+// Recently opened files and folders, the newest first: `{ path }`, or `{ path, dir: true }` for a folder.
+export const MAX_RECENT = 30;
+
+export const dropRecent = (list, path) => list.filter((r) => normPath(r.path) !== normPath(path));
+
+export const addRecent = (list, path, dir = false) => [{ path, ...(dir && { dir: true }) }, ...dropRecent(list, path)].slice(0, MAX_RECENT);
+
+// The list from a saved session: older ones have none, and anything that is not an entry is left out.
+export function readRecent(saved) {
+  if (!Array.isArray(saved)) return [];
+  return saved.filter((r) => typeof r?.path === 'string' && r.path).reduceRight((list, r) => addRecent(list, r.path, r.dir === true), []);
+}
+
+// One collator: `localeCompare` with options is far slower for thousands of names.
+const byPath = new Intl.Collator(undefined, { numeric: true });
+
+// What quick open offers: the recent entries, then the other files of the open folder. Built from the
+// paths alone, so that drawing the list never touches a disk or a share.
+export function quickItems(recent, folder, files) {
+  const root = folder ? normPath(folder).replace(/\\$/, '') + '\\' : null;
+  const item = (path, dir, isRecent) => {
+    const name = baseName(path) || path;
+    const inside = root !== null && normPath(path).startsWith(root);
+    // Inside the open folder, where a file is says enough relative to it.
+    const where = inside ? dirName(path).slice(root.length) : baseName(path) ? dirName(path) : '';
+    return { path, dir, recent: isRecent, name, where, find: [name.toLowerCase(), normPath(where ? `${where}\\${name}` : name)] };
+  };
+  const seen = new Set(recent.map((r) => normPath(r.path)));
+  // The open folder itself is not something to switch to.
+  const shown = recent.filter((r) => !r.dir || root === null || normPath(r.path).replace(/\\$/, '') + '\\' !== root);
+  const rest = files.filter((p) => !seen.has(normPath(p))).map((p) => item(p, false, false));
+  rest.sort((a, b) => byPath.compare(a.find[1], b.find[1]));
+  return [...shown.map((r) => item(r.path, !!r.dir, true)), ...rest];
+}
+
+// The items that hold every word of `query`, those matching by name first. At most `limit` are returned,
+// with the `total` there are.
+export function filterQuick(items, query, limit) {
+  const words = query.toLowerCase().replace(/\//g, '\\').split(/\s+/).filter(Boolean);
+  const byName = [];
+  const byPath = [];
+  for (const x of items) {
+    if (words.every((w) => x.find[0].includes(w))) byName.push(x);
+    else if (words.every((w) => x.find[1].includes(w))) byPath.push(x);
+  }
+  return { shown: byName.concat(byPath).slice(0, limit), total: byName.length + byPath.length };
+}
+
+// What is at a chosen entry: 'file', 'folder', 'missing', or 'unavailable' when that cannot be told, as
+// with a drive or share that is away. `stat` and `gone` are the native calls.
+export async function locate(path, stat, gone) {
+  const st = await stat(path);
+  if (st.exists) return st.isDir ? 'folder' : 'file';
+  return (await gone(path)) ? 'missing' : 'unavailable';
+}

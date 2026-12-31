@@ -257,17 +257,19 @@ fn is_md_like(name: &str) -> bool {
 
 const SKIP_DIRS: [&str; 2] = ["node_modules", "target"];
 
-/// Markdown files under `root` with modification times, for the Articles view.
+/// Markdown files under `root` with modification times, for the Articles view. Quick open also wants
+/// text files, and Markdown files past the view's limit: those are marked `plain` and left unread.
 /// Bounded in depth and entry count; links/junctions are not followed.
 fn list_articles(root: &str) -> Vec<Value> {
     let mut out = vec![];
+    let mut articles = 0;
     let mut stack = vec![(std::path::PathBuf::from(root), 0)];
     let mut seen = 0;
     while let Some((dir, depth)) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
         for e in rd.flatten() {
             seen += 1;
-            if seen > 20_000 || out.len() >= 2_000 {
+            if seen > 20_000 {
                 return out;
             }
             let name = e.file_name().to_string_lossy().to_string();
@@ -279,7 +281,12 @@ fn list_articles(root: &str) -> Vec<Value> {
                 if depth < 8 {
                     stack.push((e.path(), depth + 1));
                 }
-            } else if is_md_like(&name) && !name.to_ascii_lowercase().ends_with(".txt") {
+            } else if is_md_like(&name) {
+                if articles >= 2_000 || name.to_ascii_lowercase().ends_with(".txt") {
+                    out.push(json!({ "path": e.path().to_string_lossy(), "plain": true }));
+                    continue;
+                }
+                articles += 1;
                 let p = e.path();
                 let head = if ft.is_file() { read_head(&p) } else { String::new() };
                 out.push(json!({ "path": p.to_string_lossy(), "mtime": mtime_ms(&p), "head": head }));
@@ -459,6 +466,15 @@ fn write_file(path: &str, text: &str, bom: bool, expect: Option<f64>) -> Value {
 fn stat(path: &str) -> Value {
     let p = std::path::Path::new(path);
     json!({ "mtime": mtime_ms(p), "exists": p.exists(), "isDir": p.is_dir() })
+}
+
+/// Whether there is certainly nothing at `path`: not found, on a drive or share that answers. One that
+/// is away reports "not found" too, and what was there may come back.
+fn is_gone(path: &str) -> bool {
+    let p = Path::new(path);
+    p.is_absolute()
+        && matches!(std::fs::metadata(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        && p.ancestors().last().is_some_and(Path::is_dir)
 }
 
 /// Why a new file cannot be started at `path`, where `stat` found nothing, or None if it can.
@@ -972,6 +988,7 @@ impl Host {
                     save_image(&documents, &s("doc"), msg["data"].as_str().unwrap_or(""))
                 }
                 "stat" => stat(&s("path")),
+                "gone" => json!(is_gone(&s("path"))),
                 "new_file" => json!({ "error": new_file_error(&s("path")) }),
                 "list_dir" => list_dir(&s("path")),
                 "list_articles" => json!(list_articles(&s("path"))),
@@ -1490,6 +1507,19 @@ mod tests {
     }
 
     #[test]
+    fn only_a_path_on_a_drive_that_answers_is_gone() {
+        let t = TempDir::new();
+        let file = t.file("a.md", "x");
+        assert!(!is_gone(s(&file)) && !is_gone(s(t.path())));
+        assert!(is_gone(s(&t.path().join("none.md"))));
+        assert!(is_gone(s(&t.path().join(r"none\deeper.md"))));
+        assert!(!is_gone("a.md") && !is_gone(""));
+        // A drive letter that is not in use stands for one that is away.
+        let away = ('D'..='Z').rev().find(|&d| drive_device(d).is_none()).unwrap();
+        assert!(!is_gone(&format!(r"{away}:\notes\a.md")));
+    }
+
+    #[test]
     fn list_dir_sorts_and_filters() {
         let t = TempDir::new();
         for name in ["b.md", "A.txt", "pic.png", ".hidden.md", "Zed/x.md", "alpha/x.md", ".git/x.md", "node_modules/x.md", "target/x.md"] {
@@ -1506,10 +1536,13 @@ mod tests {
         t.file("sub/deep.markdown", "deep");
         t.file("1/2/3/4/5/6/7/8/ok.md", "x");
         t.file("1/2/3/4/5/6/7/8/9/too-deep.md", "x");
-        for skipped in ["plain.txt", "pic.png", ".hidden/a.md", "node_modules/a.md", "target/a.md"] {
+        t.file("sub/notes.TXT", "x");
+        for skipped in ["pic.png", ".hidden/a.md", "node_modules/a.md", "target/a.md"] {
             t.file(skipped, "x");
         }
-        let list = list_articles(s(t.path()));
+        let (plain, list): (Vec<Value>, Vec<Value>) = list_articles(s(t.path())).into_iter().partition(|a| a["plain"] == true);
+        assert_eq!(plain.len(), 1);
+        assert!(plain[0]["path"].as_str().unwrap().ends_with("notes.TXT") && plain[0].get("head").is_none());
         let mut names: Vec<String> = list
             .iter()
             .map(|a| std::path::Path::new(a["path"].as_str().unwrap()).file_name().unwrap().to_string_lossy().to_string())
@@ -1519,6 +1552,16 @@ mod tests {
         let top = list.iter().find(|a| a["path"].as_str().unwrap().ends_with("top.md")).unwrap();
         assert_eq!(top["head"], "# Top");
         assert!(top["mtime"].as_f64().unwrap() > 0.0);
+    }
+
+    #[test]
+    fn markdown_files_past_the_article_limit_are_still_named() {
+        let t = TempDir::new();
+        for i in 0..2_003 {
+            t.file(&format!("{i}.md"), "x");
+        }
+        let (plain, articles): (Vec<Value>, Vec<Value>) = list_articles(s(t.path())).into_iter().partition(|a| a["plain"] == true);
+        assert_eq!((articles.len(), plain.len()), (2_000, 3));
     }
 
     #[test]

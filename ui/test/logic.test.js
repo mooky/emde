@@ -5,6 +5,7 @@ import { EditorState, Text } from '@codemirror/state';
 import {
   IMG_RE, MD_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
   restoreTabs, sessionData, tabIsDirty, tabScrollStep,
+  MAX_RECENT, addRecent, dropRecent, readRecent, quickItems, filterQuick, locate,
   closeFromStrip, holdBehind, BEHIND_DIALOG, tabCloser, tabMouseDown, inTurn, tabSettler, openDoc, diskAction, unsaved,
 } from '../src/logic.js';
 
@@ -540,4 +541,65 @@ test('a file that appeared at a never-saved path is not replaced unasked', async
 test('only never-saved tabs are recorded as such', () => {
   const tab = openTab('a', 'C:\\a.md', 'x');
   assert.ok(!('fresh' in sessionData([tab], tab, {}).tabs[0]));
+});
+
+test('recent entries are newest first, without repeats, and bounded', () => {
+  let list = addRecent([], 'C:\\a.md');
+  list = addRecent(list, 'C:\\docs', true);
+  list = addRecent(list, 'c:/A.MD');
+  assert.deepEqual(list, [{ path: 'c:/A.MD' }, { path: 'C:\\docs', dir: true }]);
+  assert.deepEqual(dropRecent(list, 'C:\\a.md'), [{ path: 'C:\\docs', dir: true }]);
+  for (let i = 0; i < 100; i++) list = addRecent(list, `C:\\${i}.md`);
+  assert.equal(list.length, MAX_RECENT);
+  assert.equal(list[0].path, 'C:\\99.md');
+});
+
+test('a session without recent entries, or with damaged ones, still loads', () => {
+  for (const saved of [undefined, null, 'x', 5, {}]) assert.deepEqual(readRecent(saved), []);
+  const saved = [null, 3, {}, { path: 7 }, { path: '' }, { path: 'C:\\b.md', extra: 1 }, { path: 'C:\\d', dir: true }, { path: 'c:\\B.md' }];
+  assert.deepEqual(readRecent(saved), [{ path: 'C:\\b.md' }, { path: 'C:\\d', dir: true }]);
+  assert.equal(readRecent(Array.from({ length: 99 }, (_, i) => ({ path: `C:\\${i}` }))).length, MAX_RECENT);
+  const session = sessionData([], null, { recent: [{ path: 'C:\\b.md' }] });
+  assert.deepEqual(readRecent(JSON.parse(JSON.stringify(session)).recent), [{ path: 'C:\\b.md' }]);
+});
+
+test('quick open lists recent entries, then the other folder files', () => {
+  const recent = [{ path: 'D:\\else\\z.md' }, { path: 'C:\\n\\sub\\b.md' }, { path: 'C:\\n', dir: true }, { path: 'E:\\', dir: true }];
+  const items = quickItems(recent, 'C:\\n', ['C:\\n\\sub\\b.md', 'C:\\n\\file10.md', 'C:\\n\\file2.md']);
+  assert.deepEqual(
+    items.map((x) => [x.name, x.where, x.recent, x.dir]),
+    [
+      ['z.md', 'D:\\else', true, false],
+      ['b.md', 'sub', true, false],
+      ['E:\\', '', true, true],
+      ['file2.md', '', false, false],
+      ['file10.md', '', false, false],
+    ],
+  );
+  // Without a folder, the folder that was open can be chosen again.
+  assert.deepEqual(quickItems(recent, null, []).map((x) => x.name), ['z.md', 'b.md', 'n', 'E:\\']);
+});
+
+test('filtering takes every word, puts names first and limits what is drawn', () => {
+  const files = ['C:\\n\\plan\\notes.md', 'C:\\n\\Plan.md', 'C:\\n\\other.md', 'C:\\n\\<b>&amp;.md'];
+  const items = quickItems([], 'C:\\n', files);
+  const names = (q, limit = 10) => filterQuick(items, q, limit).shown.map((x) => x.name);
+  assert.deepEqual(names('PLAN'), ['Plan.md', 'notes.md']);
+  assert.deepEqual(names('plan/no'), ['notes.md']);
+  assert.deepEqual(names('md plan'), ['Plan.md', 'notes.md']);
+  assert.deepEqual(names('<b>&amp;'), ['<b>&amp;.md']);
+  assert.deepEqual(names('nothing'), []);
+  // The folder's own name is in every path, so it matches nothing.
+  assert.deepEqual(names('c:'), []);
+  const many = quickItems([], 'C:\\n', Array.from({ length: 4000 }, (_, i) => `C:\\n\\${i}.md`));
+  const r = filterQuick(many, '', 100);
+  assert.deepEqual([r.shown.length, r.total], [100, 4000]);
+});
+
+test('a missing entry is told apart from one that cannot be reached', async () => {
+  const at = (st, gone) => locate('p', async () => st, async () => gone);
+  assert.equal(await at({ exists: true, isDir: false }), 'file');
+  assert.equal(await at({ exists: true, isDir: true }), 'folder');
+  assert.equal(await at({ exists: false }, true), 'missing');
+  assert.equal(await at({ exists: false }, false), 'unavailable');
 });
