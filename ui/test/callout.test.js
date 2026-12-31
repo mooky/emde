@@ -5,7 +5,7 @@ import { previewText } from '../src/preview.js';
 
 // host.js registers its callbacks on `window` when imported.
 globalThis.window = {};
-const { markdownSupport, toggleList } = await import('../src/editor.js');
+const { markdownSupport, toggleHeading, toggleList } = await import('../src/editor.js');
 const { buildInline, revealed, revealFx, sourceMode } = await import('../src/livepreview.js');
 
 // The decorations of the whole document; with a selection, as after a click there.
@@ -106,6 +106,59 @@ test('the list shortcuts work on lines inside a callout', () => {
   assert.equal(state.doc.toString(), '> [!NOTE]\n> - one\n> - two');
   toggleList(false)(view);
   assert.equal(state.doc.toString(), '> [!NOTE]\n> one\n> two');
+});
+
+// The document after running `command` with the given selection.
+function run(command, doc, anchor, head = anchor) {
+  let state = EditorState.create({ doc, selection: { anchor, head }, extensions: markdownSupport });
+  command({ get state() { return state; }, dispatch: (tr) => (state = tr.state) });
+  return state.doc.toString();
+}
+
+test('list and heading shortcuts leave the marker line of a callout alone', () => {
+  const commands = [toggleList(false), toggleList(true), toggleHeading(1), toggleHeading(6)];
+  for (const doc of ['> [!NOTE]', '>[!tip]  \n> one', 'a\n\n  > [!WARNING]\n  > one', '> a\n- b\n> [!NOTE]']) {
+    const marker = doc.indexOf('[!');
+    for (const command of commands) {
+      for (const at of [doc.lastIndexOf('\n', marker) + 1, marker, marker + 3]) assert.equal(run(command, doc, at), doc, doc);
+    }
+  }
+});
+
+test('a selection over the marker line changes only the other lines', () => {
+  const doc = '> [!NOTE]\n> one\n> two';
+  assert.equal(run(toggleList(false), doc, 0, doc.length), '> [!NOTE]\n> - one\n> - two');
+  assert.equal(run(toggleList(true), doc, 0, doc.length), '> [!NOTE]\n> 1. one\n> 2. two');
+  assert.equal(run(toggleHeading(2), doc, 0, doc.length), '> [!NOTE]\n> ## one\n> ## two');
+  assert.equal(run(toggleList(false), '> [!NOTE]\n> - one', 0, 17), '> [!NOTE]\n> one');
+});
+
+test('shortcuts still work on marker text that is not a callout', () => {
+  assert.equal(run(toggleList(false), '> a\n> [!NOTE]', 8), '> a\n> - [!NOTE]');
+  assert.equal(run(toggleHeading(2), '[!NOTE]', 0), '## [!NOTE]');
+});
+
+test('the card preview and the editor agree on which lines are callouts', () => {
+  const before = [
+    '', 'text', '> a', '> a\nlazy', '> a\n- item', '> a\n- item\nlazy', '> a\n1. item', '> a\n2. item', '> a\n---',
+    '> a\n***', '> a\n===', '> ## h\nfoo', '> a\n<div>', '> a\n| b |\n|---|', '> a\n$$\nx\n$$', '> a\n', '---', '- item',
+    '- > a', '```\ncode\n```', '<!--\nhidden\n-->', '> a <!--\n> -->',
+  ];
+  const markers = ['> [!NOTE]', '  > [!NOTE]', '> [!NOTE]\n> body'];
+  for (const head of before) {
+    for (const marker of markers) {
+      for (const eol of ['\n', '\r\n']) {
+        const doc = head ? `${head}\n${marker}` : marker;
+        const shown = render(doc).labels.length > 0;
+        const text = previewText(doc.replaceAll('\n', eol), 200, markdownSupport.language.parser);
+        assert.equal(text.includes('Note:'), shown, JSON.stringify(doc));
+        if (!shown) assert.doesNotMatch(text, /\u{10fe00}/u);
+      }
+    }
+  }
+  assert.equal(previewText('> a\n- item\n> [!NOTE]'), 'a item Note:');
+  assert.equal(previewText('> a\n---\n> [!NOTE]'), 'a Note:');
+  assert.equal(previewText('---\ntitle: T\n---\n> [!NOTE]\n> <b>x</b>'), 'Note: x');
 });
 
 test('the card preview shows the label as plain text', () => {

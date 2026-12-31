@@ -8,7 +8,7 @@ import { call } from './host.js';
 import { fitLabels, flat } from './flat.js';
 import { definedLabels, isFootnoteDef, normLabel } from './links.js';
 import { exportSvg, mathAt, mathHtml, splitRow } from './logic.js';
-import { CALLOUT, calloutLabel } from './preview.js';
+import { calloutLabel, calloutMarker } from './preview.js';
 import { sketch, uniquifyIds } from './sketch.js';
 
 export const sourceMode = Facet.define({ combine: (v) => (v.length ? v[v.length - 1] : false) });
@@ -567,17 +567,6 @@ function closedFence(state, node) {
   const last = node.node.lastChild;
   if (!last || last.name !== 'CodeMark') return false;
   return state.doc.lineAt(last.from).number > state.doc.lineAt(node.from).number;
-}
-
-// The marker of a GitHub callout: the first line of a top-level quote and nothing else on it.
-function calloutMarker(doc, quote) {
-  if (quote.parent?.name !== 'Document') return null;
-  const text = quote.firstChild?.nextSibling;
-  if (text?.name !== 'Paragraph') return null;
-  const line = doc.lineAt(quote.from);
-  if (text.from > line.to) return null;
-  const m = CALLOUT.exec(doc.sliceString(text.from, line.to));
-  return m && { type: m[1].toLowerCase(), from: text.from, to: text.from + m[1].length + 3 };
 }
 
 const linkAttrs = (url, kind) => ({
