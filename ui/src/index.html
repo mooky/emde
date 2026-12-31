@@ -61,6 +61,13 @@
     <button type="button" role="menuitemradio" tabindex="-1" data-diagrams="flat">Flat</button><button type="button" role="menuitemradio" tabindex="-1" data-diagrams="hand">Hand drawn</button>
   </div>
 </div>
+<div id="quick" role="dialog" aria-modal="true" aria-label="Quick open" hidden>
+  <div class="box">
+    <input id="quick-input" type="text" role="combobox" aria-expanded="true" aria-controls="quick-list" aria-autocomplete="list" aria-label="Filter files and folders" placeholder="Open a file or folder" autocomplete="off" spellcheck="false">
+    <div id="quick-list" role="listbox" aria-label="Files and folders"></div>
+    <div id="quick-note" role="status"></div>
+  </div>
+</div>
 <div id="modal" hidden></div>
 <script src="app.js"></script>
 </body>

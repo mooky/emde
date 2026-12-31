@@ -12,6 +12,7 @@ A small, fast Markdown editor for Windows with live preview. It is a single `emd
 - **Mermaid diagrams**, rendered natively in flat black and white, hand drawn, or in [theme colours](#diagram-themes).
 - **Tabs and one window.** Opening another file while emde is running adds a tab to the existing window.
 - **Sidebar** with a file tree, an article list with previews (sort by name or modified date) and a document outline.
+- **Quick open** (`Ctrl+P`): type to filter the open folder's files and the 30 most recently opened files and folders, then `Enter`. A recent entry that no longer exists is removed when chosen; one on a drive or share that is away is kept.
 - **Autosave** for files that have a path (can be turned off), with unsaved text recovered and the session restored at the next start.
 - **External changes** are picked up: unmodified tabs reload, and saving over a file that changed on disk asks first.
 - **Themes:** System, Light and Dark.
@@ -75,6 +76,7 @@ The themes are `default`, `base`, `dark`, `forest`, `neutral`, `neo`, `neo-dark`
 |:-----|:-------|
 | `Ctrl+N` / `Ctrl+W` | New tab / close tab |
 | `Ctrl+O` / `Ctrl+Shift+O` | Open file / open folder |
+| `Ctrl+P` | Quick open: folder files and recent files and folders |
 | `Ctrl+S` / `Ctrl+Shift+S` | Save / save as |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
 | `Ctrl+B` / `Ctrl+I` | Bold / italic |
