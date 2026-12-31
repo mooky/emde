@@ -1,5 +1,5 @@
 //! IPC command handling between the editor surface (JS) and native code.
-use crate::{fileops, store, Proxy, UserEvent, WindowAction};
+use crate::{fileops, search, store, Proxy, UserEvent, WindowAction};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::path::{Path, PathBuf};
@@ -16,6 +16,8 @@ pub struct Host {
     documents: Arc<Mutex<HashSet<String>>>,
     /// The folder the sidebar shows. File actions work only inside it.
     folder: Arc<Mutex<String>>,
+    /// Counts searches, so that each one knows when a newer one or a cancel has arrived.
+    search: Arc<AtomicU64>,
 }
 
 fn mtime_ms(p: &std::path::Path) -> f64 {
@@ -259,20 +261,19 @@ pub(crate) fn is_md_like(name: &str) -> bool {
 
 pub(crate) const SKIP_DIRS: [&str; 2] = ["node_modules", "target"];
 
-/// Markdown files under `root` with modification times, for the Articles view. Quick open also wants
-/// text files, and Markdown files past the view's limit: those are marked `plain` and left unread.
-/// Bounded in depth and entry count; links/junctions are not followed.
-fn list_articles(root: &str) -> Vec<Value> {
-    let mut out = vec![];
-    let mut articles = 0;
-    let mut stack = vec![(std::path::PathBuf::from(root), 0)];
+/// Visits the files of the folder `root`, leaving out hidden ones and `SKIP_DIRS`. Bounded in depth and
+/// entry count; links/junctions are not followed. `visit` returns false to stop. Returns false if
+/// anything was not visited.
+pub(crate) fn walk_folder(root: &Path, mut visit: impl FnMut(&std::fs::DirEntry, std::fs::FileType) -> bool) -> bool {
+    let mut complete = true;
+    let mut stack = vec![(root.to_path_buf(), 0)];
     let mut seen = 0;
     while let Some((dir, depth)) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
         for e in rd.flatten() {
             seen += 1;
             if seen > 20_000 {
-                return out;
+                return false;
             }
             let name = e.file_name().to_string_lossy().to_string();
             let Ok(ft) = e.file_type() else { continue };
@@ -282,20 +283,44 @@ fn list_articles(root: &str) -> Vec<Value> {
             if ft.is_dir() {
                 if depth < 8 {
                     stack.push((e.path(), depth + 1));
+                } else {
+                    complete = false;
                 }
-            } else if is_md_like(&name) {
-                if articles >= 2_000 || name.to_ascii_lowercase().ends_with(".txt") {
-                    out.push(json!({ "path": e.path().to_string_lossy(), "plain": true }));
-                    continue;
-                }
-                articles += 1;
-                let p = e.path();
-                let head = if ft.is_file() { read_head(&p) } else { String::new() };
-                out.push(json!({ "path": p.to_string_lossy(), "mtime": mtime_ms(&p), "head": head }));
+            } else if !visit(&e, ft) {
+                return false;
             }
         }
     }
+    complete
+}
+
+/// Markdown files under `root` with modification times, for the Articles view. Quick open also wants
+/// text files, and Markdown files past the view's limit: those are marked `plain` and left unread.
+fn list_articles(root: &str) -> Vec<Value> {
+    let mut out = vec![];
+    let mut articles = 0;
+    walk_folder(Path::new(root), |e, ft| {
+        let name = e.file_name().to_string_lossy().to_string();
+        if !is_md_like(&name) {
+            return true;
+        }
+        if articles >= 2_000 || name.to_ascii_lowercase().ends_with(".txt") {
+            out.push(json!({ "path": e.path().to_string_lossy(), "plain": true }));
+            return true;
+        }
+        articles += 1;
+        let p = e.path();
+        let head = if ft.is_file() { read_head(&p) } else { String::new() };
+        out.push(json!({ "path": p.to_string_lossy(), "mtime": mtime_ms(&p), "head": head }));
+        true
+    });
     out
+}
+
+/// Whether a file with these attributes is a cloud placeholder, so that reading it would download it.
+pub(crate) fn is_online_only(attributes: u32) -> bool {
+    // OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS
+    attributes & (0x1000 | 0x4_0000 | 0x40_0000) != 0
 }
 
 /// The first 2 KB of a file, for card previews. Cloud placeholders are left alone
@@ -303,9 +328,7 @@ fn list_articles(root: &str) -> Vec<Value> {
 fn read_head(p: &std::path::Path) -> String {
     use std::io::Read;
     use std::os::windows::fs::MetadataExt;
-    // OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS
-    const REMOTE: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
-    if std::fs::metadata(p).map_or(true, |m| m.file_attributes() & REMOTE != 0) {
+    if std::fs::metadata(p).map_or(true, |m| is_online_only(m.file_attributes())) {
         return String::new();
     }
     let mut buf = Vec::with_capacity(2048);
@@ -402,7 +425,7 @@ const NOT_UTF8: &str = "it is not UTF-8 text (it may be UTF-16 or ANSI), so emde
 
 /// A document's text and whether it starts with a byte order mark, or None if it is not UTF-8 text.
 /// UTF-16 without a mark can pass as UTF-8, but holds NUL characters.
-fn decode(bytes: Vec<u8>) -> Option<(String, bool)> {
+pub(crate) fn decode(bytes: Vec<u8>) -> Option<(String, bool)> {
     let mut text = String::from_utf8(bytes).ok().filter(|t| !t.contains('\0'))?;
     let bom = text.starts_with(BOM);
     if bom {
@@ -907,7 +930,7 @@ fn render_mermaid(src: &str, dark: bool, hand: bool) -> Result<Diagram, String> 
 
 impl Host {
     pub fn new(proxy: Proxy, startup: Arc<Mutex<Vec<String>>>) -> Self {
-        Host { proxy, startup, documents: Default::default(), folder: Default::default() }
+        Host { proxy, startup, documents: Default::default(), folder: Default::default(), search: Default::default() }
     }
 
     fn reply(&self, id: &Value, result: Value) {
@@ -956,6 +979,10 @@ impl Host {
         if cmd == "watch_folder" {
             *self.folder.lock().unwrap() = msg["path"].as_str().unwrap_or("").to_string();
         }
+        // Counted here too, so that the newest search is the one that carries on.
+        let generation = matches!(cmd.as_str(), "search" | "search_cancel")
+            .then(|| self.search.fetch_add(1, Ordering::SeqCst) + 1);
+        let folder = (cmd == "search").then(|| self.folder.lock().unwrap().clone());
         // Each other command runs on its own thread so slow I/O or dialogs never block the UI loop.
         std::thread::spawn(move || {
             let id = msg["id"].clone();
@@ -1016,6 +1043,10 @@ impl Host {
                 "new_file" => json!({ "error": new_file_error(&s("path")) }),
                 "list_dir" => list_dir(&s("path")),
                 "list_articles" => json!(list_articles(&s("path"))),
+                "search" => search::search(&folder.unwrap_or_default(), &s("query"), &msg["open"], &|| {
+                    Some(this.search.load(Ordering::SeqCst)) != generation
+                }),
+                "search_cancel" => json!(null),
                 "watch_folder" => {
                     watch_folder(s("path"), this.proxy.clone());
                     json!(null)

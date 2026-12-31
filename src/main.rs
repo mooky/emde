@@ -5,6 +5,7 @@ mod chrome;
 mod fileops;
 mod host;
 mod nav;
+mod search;
 mod session_end;
 mod single;
 mod store;

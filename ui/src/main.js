@@ -6,7 +6,7 @@ import { env, refreshFx, revealFx, revealed, sourceMode } from './livepreview.js
 import { previewText } from './preview.js';
 import {
   IMG_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
-  restoreTabs, sessionData, movedPath, holdTurns, addRecent, dropRecent, readRecent, quickItems, filterQuick, locate, MAX_IMAGE, toBase64, tabScrollStep, tabMouseDown, closeFromStrip, tabCloser, inTurn, tabSettler, openDoc, unsaved, diskAction, holdBehind, BEHIND_DIALOG,
+  restoreTabs, sessionData, movedPath, holdTurns, addRecent, dropRecent, readRecent, quickItems, filterQuick, locate, MAX_IMAGE, toBase64, tabScrollStep, tabMouseDown, closeFromStrip, tabCloser, inTurn, tabSettler, openDoc, unsaved, diskAction, holdBehind, BEHIND_DIALOG, searchRunner, searchNote, matchRange,
 } from './logic.js';
 import { call, onHost, send } from './host.js';
 import { onLinkClick } from './links.js';
@@ -55,6 +55,7 @@ let dismiss; // answers the open dialog as cancelled
 function ask(text, buttons, field) {
   dismiss?.();
   closeQuick(false);
+  closeSearch(false);
   return new Promise((resolve) => {
     const m = $('modal');
     m.textContent = '';
@@ -649,7 +650,10 @@ async function openNew(path) {
 }
 
 async function handlePaths(paths) {
-  if (paths.length) closeQuick();
+  if (paths.length) {
+    closeQuick();
+    closeSearch();
+  }
   for (const p of paths) {
     const st = await call('stat', { path: p });
     if (!st.exists) await openNew(p);
@@ -722,6 +726,7 @@ function setSidebar(open, mode) {
 }
 
 async function setFolder(path) {
+  closeSearch(); // its matches are from the old folder
   S.folder = path;
   S.expanded = new Set([path]);
   S.articles = [];
@@ -1336,12 +1341,17 @@ function quickKey(e) {
   else if (k === 'Enter') chooseQuick(quick.at);
   else if (move && !e.ctrlKey) {
     if (n) selectQuick(move());
-  } else if (k !== 'Tab' && !(/^F\d+$/.test(k) && !e.altKey)) {
-    // The text box keeps its editing keys, and zoom still works. AltGr arrives as Ctrl+Alt.
-    if (!(e.ctrlKey || e.metaKey) || e.altKey || /^([acvxyz0=+-]|Arrow\w+|Home|End|Backspace|Delete|Control|Shift)$/i.test(k)) return;
-  }
+  } else if (!stopsAtTextBox(e)) return;
   e.preventDefault();
   e.stopPropagation();
+}
+
+// Whether a key that quick open or search has no use for must be stopped, as not one of the text box's.
+// Its editing keys and zoom still work, and AltGr arrives as Ctrl+Alt.
+function stopsAtTextBox(e) {
+  const k = e.key;
+  if (k === 'Tab' || (/^F\d+$/.test(k) && !e.altKey)) return true;
+  return !(!(e.ctrlKey || e.metaKey) || e.altKey || /^([acvxyz0=+-]|Arrow\w+|Home|End|Backspace|Delete|Control|Shift)$/i.test(k));
 }
 
 const isQuickKey = (e) => (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'p';
@@ -1351,6 +1361,141 @@ function initQuick() {
   $('quick').onmousedown = (e) => {
     if (e.target === $('quick')) closeQuick();
     if (e.target !== $('quick-input')) e.preventDefault(); // typing stays in the text box
+  };
+}
+
+/* ---------- search in the folder ---------- */
+let search = null; // the open panel
+let lastQuery = '';
+
+const searcher = searchRunner({
+  delay: 200,
+  cancel: () => send('search_cancel'),
+  // Unsaved text goes along, to be searched instead of what is on disk.
+  call: (query) => call('search', { query, open: S.tabs.filter((t) => t.path && isDirty(t)).map((t) => ({ path: t.path, text: docOf(t).toString() })) }),
+  show: showMatches,
+});
+
+function openSearch() {
+  for (const id of ['theme', 'file-menu']) $(id).hidePopover();
+  search = { rows: [], at: 0, back: document.activeElement, release: holdBehind(BEHIND_DIALOG.map($)) };
+  $('search').hidden = false;
+  const input = $('search-input');
+  input.value = lastQuery;
+  input.focus();
+  input.select();
+  runSearch();
+}
+
+function closeSearch(refocus = true) {
+  if (!search) return;
+  const { back, release } = search;
+  search = null;
+  searcher.stop();
+  $('search').hidden = true;
+  release(); // before anything behind is focused
+  if (!refocus) return;
+  if (back?.isConnected && back !== document.body) back.focus();
+  else view.focus();
+}
+
+// The old matches go at once, so that Enter cannot open one for a query no longer typed.
+function runSearch() {
+  lastQuery = $('search-input').value;
+  search.rows = [];
+  search.at = 0;
+  $('search-list').replaceChildren();
+  $('search-input').removeAttribute('aria-activedescendant');
+  if (!S.folder) $('search-note').textContent = 'Open a folder to search it.';
+  else $('search-note').textContent = searcher.run(lastQuery) ? 'Searching…' : '';
+}
+
+// File names and lines go in as text, never as markup.
+function showMatches(r) {
+  const groups = (r.files || []).map((f) => {
+    const group = el('div');
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', f.name);
+    const head = el('div', 'file', f.name + (f.more ? ' (first matches only)' : ''));
+    head.title = f.path;
+    head.setAttribute('aria-hidden', 'true');
+    group.append(head);
+    for (const match of f.lines) {
+      const i = search.rows.push({ path: f.path, match }) - 1;
+      const row = el('div', 'opt');
+      row.id = `search-${i}`;
+      row.setAttribute('role', 'option');
+      const { text, start, len } = match;
+      const snippet = el('span', 't');
+      snippet.append(text.slice(0, start), el('mark', null, text.slice(start, start + len)), text.slice(start + len));
+      row.append(el('span', 'num', match.line), snippet);
+      row.onclick = () => chooseMatch(i);
+      group.append(row);
+    }
+    return group;
+  });
+  $('search-list').replaceChildren(...groups);
+  $('search-list').scrollTop = 0;
+  $('search-note').textContent = searchNote(r);
+  selectMatch(0);
+}
+
+function selectMatch(i) {
+  $(`search-${search.at}`)?.setAttribute('aria-selected', 'false');
+  search.at = i;
+  const row = $(`search-${i}`);
+  if (!row) return;
+  row.setAttribute('aria-selected', 'true');
+  $('search-input').setAttribute('aria-activedescendant', row.id);
+  row.scrollIntoView({ block: 'nearest' });
+  // The first match of a file takes the file's name into view with it.
+  if (row.previousElementSibling?.className === 'file') row.previousElementSibling.scrollIntoView({ block: 'nearest' });
+}
+
+async function chooseMatch(i) {
+  const x = search.rows[i];
+  if (!x) return;
+  closeSearch();
+  const t = await openPath(x.path);
+  if (!t) return;
+  // After the frame in which a newly shown tab gets its scroll position back.
+  requestAnimationFrame(() => {
+    if (S.active !== t) return;
+    const line = view.state.doc.line(Math.min(x.match.line, view.state.doc.lines));
+    const [from, to] = matchRange(line.text, x.match).map((n) => line.from + n);
+    view.dispatch({ selection: { anchor: from, head: to }, effects: EditorView.scrollIntoView(from, { y: 'center' }), userEvent: 'select' });
+    view.focus();
+  });
+}
+
+// Every key while the panel is open, as for quick open.
+function searchKey(e) {
+  const k = e.key;
+  if (e.isComposing) return;
+  const n = search.rows.length;
+  const move = {
+    ArrowDown: () => (search.at + 1) % n,
+    ArrowUp: () => (search.at + n - 1) % n,
+    PageDown: () => Math.min(n - 1, search.at + 10),
+    PageUp: () => Math.max(0, search.at - 10),
+  }[k];
+  if (k === 'Escape' || (isSearchKey(e) && !e.repeat)) closeSearch();
+  else if (k === 'Enter') chooseMatch(search.at);
+  else if (move && !e.ctrlKey) {
+    if (n) selectMatch(move());
+  } else if (!stopsAtTextBox(e)) return;
+  e.preventDefault();
+  e.stopPropagation();
+}
+
+const isSearchKey = (e) => (e.ctrlKey || e.metaKey) && !e.altKey && e.shiftKey && e.key.toLowerCase() === 'f';
+
+function initSearch() {
+  $('search-input').oninput = runSearch;
+  $('search').onmousedown = (e) => {
+    if (e.target === $('search')) closeSearch();
+    // Typing stays in the text box; the list's scrollbar still drags.
+    if (e.target !== $('search-input')) e.preventDefault();
   };
 }
 
@@ -1478,6 +1623,7 @@ async function init() {
   initThemeMenu();
   initFileActions();
   initQuick();
+  initSearch();
 
   const startup = await call('startup');
   await restoreSession();
@@ -1520,10 +1666,17 @@ function onKey(e) {
   const k = e.key;
   const mod = e.ctrlKey || e.metaKey;
   if (!$('modal').hidden) {
-    if (isQuickKey(e)) e.preventDefault(); // WebView2 would print
+    if (isQuickKey(e) || isSearchKey(e)) e.preventDefault(); // WebView2 would print
     return;
   }
   if (quick) return quickKey(e);
+  if (search) return searchKey(e);
+  if (isSearchKey(e)) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!e.repeat) openSearch();
+    return;
+  }
   if (isQuickKey(e)) {
     e.preventDefault();
     e.stopPropagation();

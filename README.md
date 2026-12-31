@@ -14,6 +14,7 @@ A small, fast Markdown editor for Windows with live preview. It is a single `emd
 - **Sidebar** with a file tree, an article list with previews (sort by name or modified date) and a document outline.
 - **File actions** from the sidebar's context menu (right-click or `Shift+F10`): new file, new folder, rename, delete and Show in Explorer. Delete moves to the Recycle Bin after a confirmation; where it cannot, such as on a network or removable drive or for something too large for the bin, nothing is deleted. Open tabs follow a rename.
 - **Quick open** (`Ctrl+P`): type to filter the open folder's files and the 30 most recently opened files and folders, then `Enter`. A recent entry that no longer exists is removed when chosen; one on a drive or share that is away is kept.
+- **Search in the folder** (`Ctrl+Shift+F`): matching lines in the open folder's Markdown and text files, grouped by file, ignoring case. `Enter` or a click opens the file at the match. It searches unsaved text in open tabs and skips the folders Articles skips. It follows no links and does not download online-only files. Not searched either: files over 2 MB or that are not UTF-8 text. At most 500 lines (20 per file) are shown, and the panel says when anything was left out.
 - **Autosave** for files that have a path (can be turned off), with unsaved text recovered and the session restored at the next start.
 - **External changes** are picked up: unmodified tabs reload, and saving over a file that changed on disk asks first.
 - **Themes:** System, Light and Dark.
@@ -78,6 +79,7 @@ The themes are `default`, `base`, `dark`, `forest`, `neutral`, `neo`, `neo-dark`
 | `Ctrl+N` / `Ctrl+W` | New tab / close tab |
 | `Ctrl+O` / `Ctrl+Shift+O` | Open file / open folder |
 | `Ctrl+P` | Quick open: folder files and recent files and folders |
+| `Ctrl+Shift+F` | Search in the open folder |
 | `Shift+F10` | File actions for the focused sidebar item |
 | `F2` / `Delete` | Rename, or move to the Recycle Bin, the focused sidebar item |
 | `Ctrl+S` / `Ctrl+Shift+S` | Save / save as |
