@@ -4,6 +4,7 @@
   --code-bg: rgba(0,0,23,.0431); --sel: #b6d6fd; --side-bg: #f4f4f5; --hover: #e9e9eb; --on: #e2e2e5; --line: #e6e6e8; --card: #ffffff; --thumb: #d2d2d6;
   --tok-kw: #cf222e; --tok-str: #0a3069; --tok-num: #0550ae; --tok-com: #6e7781; --tok-fn: #8250df; --tok-type: #953800;
   --ink: #111111; --warn: #9a6700;
+  --note: #0969da; --tip: #1a7f37; --important: #8250df; --warning: #9a6700; --caution: #cf222e;
   --ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --mono: "Cascadia Mono", Consolas, "Courier New", monospace;
   color-scheme: light dark;
@@ -11,6 +12,7 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --ink: #e8e8e8; --warn: #d29922;
+    --note: #58a6ff; --tip: #3fb950; --important: #ab7df8; --warning: #d29922; --caution: #f85149;
     --bg: #171717; --fg: #dcdcdc; --muted: #9a9a9a; --faint: #8c8c8c; --border: #3a3a3c; --accent: #58a6ff;
     --code-bg: rgba(243,243,255,.05); --sel: #264f78; --side-bg: #222223; --hover: #2d2d2f; --on: #353537; --line: #2f2f31; --card: #242425; --thumb: #454548;
     --tok-kw: #ff7b72; --tok-str: #a5d6ff; --tok-num: #79c0ff; --tok-com: #8b949e; --tok-fn: #d2a8ff; --tok-type: #ffa657;
@@ -193,6 +195,17 @@ body.nosidebar #sidebar { display: none; }
 .cm-live .cm-quote.cm-cb { border-left-width: 16px; }
 .cm-live .cm-quote.cm-tbl-raw { border-left-width: 12px; }
 .cm-live .cm-quote.cm-li { border-left-width: 2px; }
+/* callouts: a colored bar and label; no fill, so the selection shows through */
+.cm-live .cm-callout { --bar-w: 3px; color: var(--fg); }
+.cm-live .cm-callout.cm-li { border-left-width: 16px; }
+.cm-live .cm-callout .cm-bullet { text-indent: 0; }
+.cm-live .cm-callout.cm-cb { border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.cm-live .cm-callout-note { --bar: var(--note); }
+.cm-live .cm-callout-tip { --bar: var(--tip); }
+.cm-live .cm-callout-important { --bar: var(--important); }
+.cm-live .cm-callout-warning { --bar: var(--warning); }
+.cm-live .cm-callout-caution { --bar: var(--caution); }
+.cm-live .cm-callout-label { color: var(--bar); font-weight: 600; }
 .cm-live .cm-html, .cm-source .cm-html { color: var(--muted); }
 .cm-live .cm-img { max-width: 100%; display: inline-block; vertical-align: bottom; border-radius: 4px; }
 .cm-img-missing { color: var(--muted); font-style: italic; background: var(--code-bg); padding: 1px 6px; border-radius: 3px; }
