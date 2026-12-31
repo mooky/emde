@@ -184,19 +184,19 @@ fn registry_number(hive: HKEY, key: &str, value: &str) -> Result<Option<u32>, ()
     }
 }
 
-/// The size an item must be under to fit in the Recycle Bin of the volume `id` (`{guid}`), which holds
-/// `disk` bytes, going by its settings and the group policies. An error if the bin is off, or if that
-/// cannot be told. The settings are only read, through `read`.
+/// The capacity of the Recycle Bin of the volume `id` (`{guid}`), which holds `disk` bytes, going by its
+/// settings and the group policies. An error if the bin is off, if Windows has no settings for it yet, or
+/// if that cannot be told. The settings are only read, through `read`.
 fn bin_limit(id: &str, disk: u64, read: impl Fn(HKEY, &str, &str) -> Result<Option<u32>, ()>) -> Result<u64, String> {
     let unknown = || format!("the Recycle Bin settings for this drive cannot be read, so nothing was deleted");
     let off = || format!("the Recycle Bin is turned off, so nothing was deleted");
+    let unset = || {
+        "Windows has no Recycle Bin settings for this drive yet, so nothing was deleted; \
+         delete a file on this drive in Explorer once, then try again"
+            .to_string()
+    };
     let get = |hive, key: &str, value| read(hive, key, value).map_err(|()| unknown());
-    let key = format!(r"{BIN_KEY}\{id}");
-    let set = |value| get(HKEY_CURRENT_USER, &key, value)?.ok_or_else(unknown);
-    if set("NukeOnDelete")? != 0 {
-        return Err(off());
-    }
-    let mut limit = u64::from(set("MaxCapacity")?) << 20; // in MB
+    let mut limit = u64::MAX;
     for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
         if get(hive, POLICY_KEY, "NoRecycleFiles")?.is_some_and(|v| v != 0) {
             return Err(off());
@@ -206,7 +206,12 @@ fn bin_limit(id: &str, disk: u64, read: impl Fn(HKEY, &str, &str) -> Result<Opti
             limit = limit.min(disk / 100 * u64::from(percent.min(100)));
         }
     }
-    Ok(limit)
+    let key = format!(r"{BIN_KEY}\{id}");
+    let set = |value| get(HKEY_CURRENT_USER, &key, value)?.ok_or_else(unset);
+    if set("NukeOnDelete")? != 0 {
+        return Err(off());
+    }
+    Ok(limit.min(u64::from(set("MaxCapacity")?) << 20)) // in MB
 }
 
 /// `bin_limit` for the volume holding `path`.
@@ -373,8 +378,9 @@ fn delete_within(root: &str, path: &str, limit: impl Fn(&str) -> Result<u64, Str
     }
     let size = if meta.is_dir() { folder_size(&real)? } else { on_disk(meta.len()) };
     // The sink does not catch this: for a single file too large for the bin, the shell still says it
-    // will recycle it, and then deletes it for good.
-    if size >= limit {
+    // will recycle it, and then deletes it for good. The margin is for anything Windows counts
+    // towards the capacity that the size here does not.
+    if size >= limit - limit / 20 {
         return Err(format!("it is too large for the Recycle Bin, so nothing was deleted"));
     }
     shell_delete(&plain, RECYCLE)
@@ -550,6 +556,9 @@ mod tests {
         for name in ["big.md", "folder"] {
             let r = delete_within(root, &format!(r"{root}\{name}"), |_| Ok(8192));
             assert!(r.unwrap_err().contains("too large"), "{name}");
+            // Under the capacity, but not by the margin.
+            let r = delete_within(root, &format!(r"{root}\{name}"), |_| Ok(8500));
+            assert!(r.unwrap_err().contains("too large"), "{name}");
             let r = delete_within(root, &format!(r"{root}\{name}"), |_| Err("unreadable".into()));
             assert_eq!(r, Err("unreadable".to_string()), "{name}");
         }
@@ -580,9 +589,11 @@ mod tests {
             (&[(USER, "NukeOnDelete", Ok(1)), MAX] as Values, "turned off"),
             (&[ON, MAX, (USER, "NoRecycleFiles", Ok(1))], "turned off"),
             (&[ON, MAX, (MACHINE, "NoRecycleFiles", Ok(1))], "turned off"),
-            (&[], "cannot be read"),
-            (&[ON], "cannot be read"),
-            (&[MAX], "cannot be read"),
+            (&[], "no Recycle Bin settings"),
+            (&[ON], "no Recycle Bin settings"),
+            (&[MAX], "no Recycle Bin settings"),
+            (&[(MACHINE, "NoRecycleFiles", Ok(1))], "turned off"),
+            (&[(USER, "NukeOnDelete", Err(())), MAX], "cannot be read"),
             (&[ON, (USER, "MaxCapacity", Err(()))], "cannot be read"),
             (&[ON, MAX, (MACHINE, "RecycleBinSize", Err(()))], "cannot be read"),
         ] {
@@ -599,7 +610,8 @@ mod tests {
         t.file("emde-test-recycled-folder/note.md", "recycled by an emde test");
         // Not this machine's settings: a fresh one may have none yet.
         for name in ["emde-test-recycled-file.md", "emde-test-recycled-folder"] {
-            delete_within(root, &format!(r"{root}\{name}"), |_| Ok(u64::MAX)).unwrap();
+            // Each takes one cluster, which fits with the margin to spare.
+            delete_within(root, &format!(r"{root}\{name}"), |_| Ok(8192)).unwrap();
         }
         assert!(t.names().is_empty());
     }
