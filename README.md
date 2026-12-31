@@ -27,6 +27,8 @@ A small, fast Markdown editor for Windows with live preview. It is a single `emd
 
 A diagram follows the app's light or dark theme and is drawn flat, in black and white. The view menu in the status bar can switch all diagrams to **Hand drawn**, and the choice is remembered. A single diagram can ask for that style with `look: handDrawn`, or for the flat one with `look: classic`.
 
+To reuse a diagram elsewhere, point at it for **Copy PNG** and **Save SVG**, right-click it, or press `Ctrl+Shift+E` for the diagram the caret is in (else the first one on screen). The picture is the diagram as shown, in the current light or dark theme and on its background, at its own size whatever the zoom or line width. A saved SVG contains no scripts or links, and carries the hand-drawn font with it; other text uses the fonts of the computer that opens it. A copied PNG is at twice that size, up to 8192 pixels a side and 16 million in all.
+
 Name a `theme` or set `themeVariables` and it is drawn in those colours instead, on the theme's own background, whichever diagram option is chosen. It then looks the same in light and dark mode.
 
 Name a theme in the diagram's frontmatter:
@@ -91,6 +93,7 @@ The themes are `default`, `base`, `dark`, `forest`, `neutral`, `neo`, `neo-dark`
 | `Ctrl+Shift+8` / `Ctrl+Shift+9` | Bulleted / numbered list |
 | `Ctrl+F` or `Ctrl+H` | Find and replace |
 | `Ctrl+/` | Toggle source mode |
+| `Ctrl+Shift+E` | Copy or save a diagram |
 | `Ctrl+Shift+L` | Toggle sidebar |
 | `Ctrl+Shift+D` | Cycle theme |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / reset |

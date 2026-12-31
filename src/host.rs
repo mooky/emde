@@ -254,6 +254,57 @@ fn save_image(documents: &HashSet<String>, doc: &str, data: &str) -> Value {
     }
 }
 
+/// The largest diagram that can be saved, with its font.
+const MAX_SVG: usize = 16 << 20;
+/// The font of hand-drawn diagram labels, which a copied or saved diagram carries with it.
+const DIAGRAM_FONT: &[u8] = include_bytes!("../ui/dist/virgil.woff2");
+
+fn base64(data: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() { DIGITS[(n >> (18 - 6 * i)) as usize & 63] as char } else { '=' });
+        }
+    }
+    out
+}
+
+/// The folder the diagram save dialog starts in and the name it suggests, for the document at `doc`.
+/// Only a document that was read or saved in this run is taken at its word.
+fn diagram_suggestion(documents: &HashSet<String>, doc: &str) -> (Option<PathBuf>, String) {
+    let path = Path::new(doc);
+    let known = documents.contains(doc);
+    let stem = path.file_stem().filter(|_| known).map(|s| s.to_string_lossy().into_owned());
+    let name = stem.map_or_else(|| "diagram.svg".to_string(), |s| format!("{s}-diagram.svg"));
+    (path.parent().filter(|_| known).map(Path::to_path_buf), name)
+}
+
+/// Saves the diagram `svg` where the user says. The page supplies the picture and never the path:
+/// `choose` is the save dialog, which also asks before anything is replaced.
+fn save_svg(svg: &str, choose: impl FnOnce() -> Option<PathBuf>) -> Value {
+    let save = || -> Result<bool, String> {
+        if svg.len() > MAX_SVG {
+            return Err(format!("the diagram is larger than {} MB", MAX_SVG >> 20));
+        }
+        if !svg.starts_with("<svg ") {
+            return Err("that is not a diagram".into());
+        }
+        let Some(path) = choose() else { return Ok(false) };
+        // Not renamed here: the dialog has only asked about replacing the name it showed.
+        if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
+            return Err("the file name has to end in .svg".into());
+        }
+        store::write_atomic(&path, svg.as_bytes()).map_err(|e| e.to_string())?;
+        Ok(true)
+    };
+    match save() {
+        Ok(saved) => json!({ "ok": true, "saved": saved }),
+        Err(error) => json!({ "ok": false, "error": error }),
+    }
+}
+
 pub(crate) fn is_md_like(name: &str) -> bool {
     let l = name.to_ascii_lowercase();
     [".md", ".markdown", ".mdown", ".mkd", ".txt"].iter().any(|e| l.ends_with(e))
@@ -1029,6 +1080,17 @@ impl Host {
                     }
                     json!(d.save_file().map(|p| p.to_string_lossy().to_string()))
                 }
+                "diagram_font" => json!(base64(DIAGRAM_FONT)),
+                "save_svg" => {
+                    let (dir, name) = diagram_suggestion(&this.documents.lock().unwrap(), &s("doc"));
+                    save_svg(msg["svg"].as_str().unwrap_or(""), || {
+                        let mut d = rfd::FileDialog::new().add_filter("SVG image", &["svg"]).set_file_name(name);
+                        if let Some(dir) = dir {
+                            d = d.set_directory(dir);
+                        }
+                        d.save_file()
+                    })
+                }
                 "read_file" => this.remember(s("path"), read_file(&s("path"))),
                 "write_file" => {
                     let bom = msg["bom"].as_bool().unwrap_or(false);
@@ -1225,6 +1287,56 @@ mod tests {
     }
 
     const PNG: &str = "iVBORw0KGgo="; // the signature alone
+
+    const SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>";
+
+    #[test]
+    fn a_diagram_is_written_only_where_the_dialog_says() {
+        let dir = crate::testutil::TempDir::new();
+        let chosen = dir.path().join("chosen.svg");
+        assert_eq!(save_svg(SVG, || Some(chosen.clone())), json!({ "ok": true, "saved": true }));
+        assert_eq!(std::fs::read_to_string(&chosen).unwrap(), SVG);
+        assert_eq!(dir.names(), ["chosen.svg"]);
+        assert_eq!(save_svg(SVG, || None), json!({ "ok": true, "saved": false }));
+        assert_eq!(dir.names(), ["chosen.svg"]);
+    }
+
+    #[test]
+    fn a_diagram_is_not_saved_over_other_kinds_of_file() {
+        let dir = crate::testutil::TempDir::new();
+        let file = dir.file("notes.md", "mine");
+        for path in [file.clone(), dir.path().join("noext")] {
+            assert_eq!(save_svg(SVG, || Some(path.clone()))["ok"], false);
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+        assert_eq!(dir.names(), ["notes.md"]);
+    }
+
+    #[test]
+    fn no_dialog_opens_for_what_is_not_a_diagram() {
+        let huge = format!("<svg {}", "a".repeat(MAX_SVG));
+        for svg in ["", "<html>", huge.as_str()] {
+            assert_eq!(save_svg(svg, || panic!("asked"))["ok"], false);
+        }
+    }
+
+    #[test]
+    fn the_suggested_name_follows_an_open_document() {
+        let doc = r"C:\notes\plan.md";
+        let open = HashSet::from([doc.to_string()]);
+        assert_eq!(diagram_suggestion(&open, doc), (Some(PathBuf::from(r"C:\notes")), "plan-diagram.svg".into()));
+        for other in ["", r"C:\elsewhere\x.md"] {
+            assert_eq!(diagram_suggestion(&open, other), (None, "diagram.svg".into()));
+        }
+    }
+
+    #[test]
+    fn the_font_is_sent_as_base64() {
+        for data in [&b""[..], b"a", b"ab", b"abc", DIAGRAM_FONT] {
+            assert_eq!(store::decode_base64(&base64(data)).as_deref(), Some(data));
+        }
+        assert_eq!(base64(b"ab"), "YWI=");
+    }
 
     fn paste(doc: &Path, data: &str) -> Value {
         save_image(&HashSet::from([s(doc).to_string()]), s(doc), data)

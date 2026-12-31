@@ -7,6 +7,7 @@ import { syntaxTree } from '@codemirror/language';
 import { call } from './host.js';
 import { fitLabels, flat } from './flat.js';
 import { definedLabels, isFootnoteDef, normLabel } from './links.js';
+import { exportSvg } from './logic.js';
 import { CALLOUT, calloutLabel } from './preview.js';
 import { sketch, uniquifyIds } from './sketch.js';
 
@@ -202,6 +203,116 @@ class TableWidget extends WidgetType {
 }
 
 const mermaidCache = new Map();
+const cacheKey = (src, dark, hand) => (dark ? 'd' : 'l') + (hand ? 'h' : 'f') + '\0' + src;
+async function renderMermaid(src, dark, hand) {
+  const key = cacheKey(src, dark, hand);
+  const cached = mermaidCache.get(key);
+  if (cached) return cached;
+  const r = await call('mermaid', { src, dark, hand });
+  if (mermaidCache.size > 200) mermaidCache.clear();
+  mermaidCache.set(key, r);
+  return r;
+}
+
+// Puts a rendered diagram into `wrap` and styles it. Returns the SVG, if there is one.
+function drawDiagram(wrap, r, src, dark) {
+  wrap.innerHTML = r.svg; // CSP forbids scripts; SVG is produced locally by merman
+  const svg = wrap.querySelector('svg');
+  if (!svg) return null;
+  uniquifyIds(svg);
+  // A diagram that names a theme keeps its colors, on that theme's background.
+  if (r.card) {
+    wrap.classList.add('themed');
+    wrap.style.backgroundColor = r.card;
+  } else if (r.sketch) sketch(svg, src);
+  else flat(svg, dark);
+  return svg;
+}
+
+let diagramFont;
+// The diagram as a file of its own: { svg, width, height }. Drawn again off screen, so that neither
+// zoom nor line width changes it, and it works while the source is showing.
+export async function diagramFile(src) {
+  const { dark, hand } = env;
+  const r = await renderMermaid(src, dark, hand);
+  if (!r.ok) throw new Error(r.error);
+  let font = '';
+  if (r.sketch) {
+    font = await (diagramFont ??= call('diagram_font'));
+    await document.fonts.load('16px Virgil');
+  }
+  const wrap = el('div', 'cm-mmd cm-mmd-export');
+  wrap.setAttribute('aria-hidden', 'true');
+  document.body.append(wrap);
+  try {
+    const svg = drawDiagram(wrap, r, src, dark);
+    if (!svg) throw new Error('there is nothing to draw');
+    fitLabels(svg);
+    // A few types (`info`) come without a size of their own.
+    if (!svg.hasAttribute('viewBox')) {
+      const b = svg.getBBox();
+      svg.setAttribute('viewBox', `${b.x} ${b.y} ${b.width} ${b.height}`);
+    }
+    const background = getComputedStyle(r.card ? wrap : document.body).backgroundColor;
+    return exportSvg(svg, getComputedStyle, { background, font });
+  } finally {
+    wrap.remove();
+  }
+}
+
+// The buttons on a diagram and its context menu; main.js does the work.
+export const diagramActions = { run: null, menu: null };
+
+function diagramButtons(src) {
+  const bar = el('div', 'cm-mmd-tools');
+  for (const [kind, label] of [['png', 'Copy PNG'], ['svg', 'Save SVG']]) {
+    const b = el('button', null, label);
+    b.type = 'button';
+    b.title = `${label} (Ctrl+Shift+E)`;
+    // Not a click on the diagram, which would show its source.
+    b.onmousedown = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    b.onclick = () => diagramActions.run(src, kind);
+    bar.append(b);
+  }
+  return bar;
+}
+
+// The diagram the keyboard means: the one the caret is in, else the first one on screen.
+// { src, at }, where `at` is the point to show a menu at, or null.
+export function diagramAt(view) {
+  const { state } = view;
+  const head = state.selection.main.head;
+  for (let n = syntaxTree(state).topNode.firstChild; n; n = n.nextSibling) {
+    if (n.name !== 'FencedCode' || head < n.from || head > n.to) continue;
+    const src = mermaidSource(state, n);
+    if (src == null) break;
+    const c = view.coordsAtPos(head);
+    const r = view.scrollDOM.getBoundingClientRect();
+    return { src, at: c ? { x: c.left, y: c.bottom } : { x: r.left + 40, y: r.top + 40 } };
+  }
+  const screen = view.scrollDOM.getBoundingClientRect();
+  for (const wrap of view.contentDOM.querySelectorAll('.cm-mmd')) {
+    const r = wrap.getBoundingClientRect();
+    if (wrap.mmdSrc != null && r.bottom > screen.top && r.top < screen.bottom) {
+      return { src: wrap.mmdSrc, at: { x: r.left + 16, y: Math.max(r.top, screen.top) + 16 } };
+    }
+  }
+  return null;
+}
+
+// The text inside a closed mermaid fence, or null for any other block.
+function mermaidSource(state, n) {
+  const fake = { node: n, from: n.from, to: n.to, name: n.name };
+  if (infoLang(state, fake) !== 'mermaid' || !closedFence(state, fake)) return null;
+  const doc = state.doc;
+  const l1 = doc.lineAt(n.from).number;
+  const l2 = doc.lineAt(n.to).number;
+  return l2 - l1 > 1 ? doc.sliceString(doc.line(l1 + 1).from, doc.line(l2 - 1).to) : '';
+}
+
 class MermaidWidget extends WidgetType {
   constructor(src, dark, hand) {
     super();
@@ -214,21 +325,14 @@ class MermaidWidget extends WidgetType {
   }
   toDOM(view) {
     const wrap = el('div', 'cm-mmd');
-    const key = (this.dark ? 'd' : 'l') + (this.hand ? 'h' : 'f') + '\0' + this.src;
     const show = (r) => {
       wrap.textContent = '';
       if (r.ok) {
         wrap.classList.remove('err');
-        wrap.innerHTML = r.svg; // CSP forbids scripts; SVG is produced locally by merman
-        const svg = wrap.querySelector('svg');
+        const svg = drawDiagram(wrap, r, this.src, this.dark);
         if (svg) {
-          uniquifyIds(svg);
-          // A diagram that names a theme keeps its colors, on that theme's background.
-          if (r.card) {
-            wrap.classList.add('themed');
-            wrap.style.backgroundColor = r.card;
-          } else if (r.sketch) sketch(svg, this.src);
-          else flat(svg, this.dark);
+          wrap.mmdSrc = this.src;
+          wrap.append(diagramButtons(this.src));
           // Measured once it is on screen; a widget from the cache is not in the page yet.
           new ResizeObserver((_, seen) => fitLabels(svg) && seen.disconnect()).observe(wrap);
         }
@@ -238,19 +342,21 @@ class MermaidWidget extends WidgetType {
       }
       view.requestMeasure();
     };
-    const cached = mermaidCache.get(key);
+    const cached = mermaidCache.get(cacheKey(this.src, this.dark, this.hand));
     if (cached) show(cached);
     else {
       wrap.append(el('div', 'cm-mmd-wait', 'Rendering diagram…'));
-      call('mermaid', { src: this.src, dark: this.dark, hand: this.hand }).then((r) => {
-        if (mermaidCache.size > 200) mermaidCache.clear();
-        mermaidCache.set(key, r);
-        show(r);
-      });
+      renderMermaid(this.src, this.dark, this.hand).then(show);
     }
     wrap.addEventListener('mousedown', (e) => {
       e.preventDefault();
-      enterBlock(view, wrap);
+      // The right button opens the menu and leaves the diagram drawn.
+      if (e.button !== 2 || wrap.mmdSrc == null) enterBlock(view, wrap);
+    });
+    wrap.addEventListener('contextmenu', (e) => {
+      if (wrap.mmdSrc == null) return;
+      e.preventDefault();
+      diagramActions.menu(wrap.mmdSrc, e.clientX, e.clientY);
     });
     return wrap;
   }
@@ -648,11 +754,8 @@ function buildBlocks(state) {
         Decoration.replace({ widget: new TableWidget(doc.sliceString(n.from, n.to), doc), block: true }).range(n.from, n.to),
       );
     } else if (n.name === 'FencedCode' && !touches(n.from, n.to)) {
-      const fake = { node: n, from: n.from, to: n.to, name: n.name };
-      if (infoLang(state, fake) === 'mermaid' && closedFence(state, fake)) {
-        const l1 = doc.lineAt(n.from).number;
-        const l2 = doc.lineAt(n.to).number;
-        const src = l2 - l1 > 1 ? doc.sliceString(doc.line(l1 + 1).from, doc.line(l2 - 1).to) : '';
+      const src = mermaidSource(state, n);
+      if (src != null) {
         out.push(
           Decoration.replace({ widget: new MermaidWidget(src, env.dark, env.hand), block: true }).range(n.from, n.to),
         );
