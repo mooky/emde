@@ -2,9 +2,10 @@
 use crate::{store, Proxy, UserEvent, WindowAction};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
+use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
 
 #[derive(Clone)]
 pub struct Host {
@@ -77,10 +78,118 @@ fn image_request(enc: &str) -> Option<(std::path::PathBuf, &'static str)> {
     Some((path, mime))
 }
 
+/// Where a path starts: a drive letter or a volume name, then the names under it.
+fn split_root(path: &str) -> Option<(&str, Vec<&str>)> {
+    let (root, rest) = path.split_once(['\\', '/'])?;
+    let drive = matches!(root.as_bytes(), [d, b':'] if d.is_ascii_alphabetic());
+    let volume = root
+        .strip_prefix("Volume{")
+        .and_then(|r| r.strip_suffix('}'))
+        .is_some_and(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-'));
+    (drive || volume).then(|| (root, rest.split(['\\', '/']).collect()))
+}
+
+/// Where a link's target leads, as text. `root` and `dir` say which folder holds the link.
+/// None for anything that is not on a drive or volume.
+fn link_destination(target: &str, root: &str, dir: &[String]) -> Option<(String, Vec<String>)> {
+    let sep = |c: char| c == '\\' || c == '/';
+    let (root, mut names, rest) = if let Some(t) = target.strip_prefix(r"\\?\").or_else(|| target.strip_prefix(r"\??\")) {
+        let (r, rest) = split_root(t)?;
+        (r, vec![], rest)
+    } else if let Some(t) = target.strip_prefix(sep) {
+        if t.starts_with(sep) {
+            return None;
+        }
+        (root, vec![], t.split(sep).collect())
+    } else if target.contains(':') {
+        let (r, rest) = split_root(target)?;
+        (r, vec![], rest)
+    } else {
+        (root, dir.to_vec(), target.split(sep).collect())
+    };
+    for name in rest {
+        match name {
+            "" | "." => {}
+            ".." => {
+                names.pop();
+            }
+            n if n.contains(':') || is_device_name(n) => return None,
+            n => names.push(n.to_string()),
+        }
+    }
+    Some((root.to_string(), names))
+}
+
+/// The path `path` really leads to, with every link in it replaced by its target, or None if that
+/// is not somewhere we read from. Names are looked at one at a time, and each only after all those
+/// before it are known, so nothing is reached through a link that has not been checked.
+///
+/// `device` gives what a drive letter stands for. `link` gives the target of a link, or None for
+/// anything else, without following it.
+///
+/// The drive named in `path` may be a mapped one; a link may only lead to it or to a local disk.
+fn real_path(
+    path: &str,
+    device: impl Fn(char) -> Option<String>,
+    link: impl Fn(&Path) -> std::io::Result<Option<PathBuf>>,
+) -> Option<PathBuf> {
+    let named = path.chars().next()?;
+    let (mut root, mut names) = link_destination(path, "", &[])?;
+    // Each pass follows one link; the limit ends a loop of them.
+    'follow: for _ in 0..40 {
+        if let Some(letter) = root.strip_suffix(':').and_then(|r| r.chars().next()) {
+            let dev = device(letter)?;
+            // A `subst` drive is a link to a folder.
+            if let Some(folder) = dev.strip_prefix(r"\??\") {
+                let (r, mut n) = link_destination(&format!(r"\\?\{}\", folder.trim_end_matches('\\')), "", &[])?;
+                n.append(&mut names);
+                (root, names) = (r, n);
+                continue;
+            }
+            let local = [r"\Device\Harddisk", r"\Device\CdRom", r"\Device\Floppy", r"\Device\Ramdisk"];
+            if !letter.eq_ignore_ascii_case(&named) && !local.iter().any(|p| dev.starts_with(p)) {
+                return None;
+            }
+        }
+        // Verbatim, so that the name read is exactly the name that was checked.
+        let mut at = PathBuf::from(format!(r"\\?\{root}\"));
+        for i in 0..names.len() {
+            at.push(&names[i]);
+            if let Some(target) = link(&at).ok()? {
+                let (r, mut n) = link_destination(target.to_str()?, &root, &names[..i])?;
+                n.extend_from_slice(&names[i + 1..]);
+                (root, names) = (r, n);
+                continue 'follow;
+            }
+        }
+        return Some(at);
+    }
+    None
+}
+
+/// What a drive letter stands for in the object namespace. Asking does not touch the drive.
+fn drive_device(letter: char) -> Option<String> {
+    let name: Vec<u16> = format!("{letter}:\0").encode_utf16().collect();
+    let mut buf = [0u16; 1024];
+    let n = unsafe { QueryDosDeviceW(name.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+    let first = buf[..n as usize].split(|&c| c == 0).next()?;
+    (!first.is_empty()).then(|| String::from_utf16_lossy(first))
+}
+
+/// The target of the symbolic link or junction at `path`, without following it.
+fn link_target(path: &Path) -> std::io::Result<Option<PathBuf>> {
+    if !std::fs::symlink_metadata(path)?.file_type().is_symlink() {
+        return Ok(None);
+    }
+    std::fs::read_link(path).map(Some)
+}
+
 /// Serve a local image referenced from a document. Images only.
 pub fn serve_local_image(enc: &str) -> Option<(&'static str, Vec<u8>)> {
     let (path, mime) = image_request(enc)?;
-    let data = std::fs::read(&path).ok()?;
+    // Textual: settles `.`, `..` and separators the way opening the path would.
+    let full = std::path::absolute(path).ok()?;
+    let data = std::fs::read(real_path(full.to_str()?, drive_device, link_target)?).ok()?;
     Some((mime, data))
 }
 
@@ -680,6 +789,137 @@ mod tests {
             "",
         ] {
             assert_eq!(image_request(no), None, "{no}");
+        }
+    }
+
+    const DISK: &str = r"\Device\HarddiskVolume1";
+    const SHARE: &str = r"\Device\LanmanRedirector\;Z:0\host.invalid\s";
+
+    /// `real_path` over made-up drives and links, so nothing is opened. C: and D: are disks, Z: is
+    /// mapped, S: and T: are `subst` drives. Also gives every name that was looked at.
+    fn walk(path: &str, links: &[(&str, &str)]) -> (Option<String>, Vec<String>) {
+        let seen = std::cell::RefCell::new(vec![]);
+        let device = |letter: char| match letter.to_ascii_uppercase() {
+            'C' | 'D' => Some(DISK.to_string()),
+            'Z' => Some(SHARE.to_string()),
+            'S' => Some(r"\??\C:\sub".to_string()),
+            'T' => Some(r"\??\UNC\host.invalid\s".to_string()),
+            _ => None,
+        };
+        let link = |p: &Path| {
+            let p = s(p).strip_prefix(r"\\?\").unwrap().to_string();
+            seen.borrow_mut().push(p.clone());
+            Ok(links.iter().find(|(from, _)| *from == p).map(|(_, to)| PathBuf::from(to)))
+        };
+        let end = real_path(path, device, link).map(|p| s(&p).strip_prefix(r"\\?\").unwrap().to_string());
+        (end, seen.into_inner())
+    }
+
+    #[test]
+    fn linked_paths_resolve_to_where_they_lead() {
+        let links = [
+            (r"C:\a\abs", r"D:\pics"),
+            (r"C:\a\rel", r"..\b"),
+            (r"C:\a\rooted", r"\b"),
+            (r"C:\a\verbatim", r"\\?\D:\pics"),
+            (r"C:\a\mount", r"\\?\Volume{0a1b-2c}\"),
+            (r"C:\b\next", r"C:\a\abs"),
+        ];
+        for (path, end) in [
+            (r"C:\a\x.png", r"C:\a\x.png"),
+            (r"C:\a\abs\x.png", r"D:\pics\x.png"),
+            (r"C:\a\rel\x.png", r"C:\b\x.png"),
+            (r"C:\a\rooted\x.png", r"C:\b\x.png"),
+            (r"C:\a\verbatim\x.png", r"D:\pics\x.png"),
+            (r"C:\a\mount\x.png", r"Volume{0a1b-2c}\x.png"),
+            (r"C:\a\rel\next\x.png", r"D:\pics\x.png"),
+            (r"S:\x.png", r"C:\sub\x.png"),
+            // A mapped drive named by the request itself, and links that stay on it.
+            (r"Z:\a\x.png", r"Z:\a\x.png"),
+        ] {
+            assert_eq!(walk(path, &links).0.as_deref(), Some(end), "{path}");
+        }
+        assert_eq!(walk(r"Z:\l\x.png", &[(r"Z:\l", "m")]).0.as_deref(), Some(r"Z:\m\x.png"));
+    }
+
+    #[test]
+    fn linked_paths_leading_elsewhere_are_refused_unvisited() {
+        for target in [
+            r"\\host.invalid\s",
+            "//host.invalid/s",
+            r"\/host.invalid/s",
+            r"\\?\UNC\host.invalid\s",
+            r"\??\UNC\host.invalid\s",
+            r"\\?\GLOBALROOT\Device\Mup\host.invalid\s",
+            r"\\.\pipe\a",
+            r"\\?\Volume{x}\a",
+            r"Z:\a",
+            r"T:\a",
+            r"Q:\a",
+            "C:a",
+            r"a.txt:b",
+            r"C:\d\NUL",
+        ] {
+            // Both directly and at the end of a chain.
+            for links in [vec![(r"C:\l", target)], vec![(r"C:\l", r"C:\m"), (r"C:\m", target)]] {
+                let (end, seen) = walk(r"C:\l\x.png", &links);
+                assert_eq!(end, None, "{target}");
+                assert!(seen.iter().all(|p| p == r"C:\l" || p == r"C:\m"), "{target}: {seen:?}");
+            }
+        }
+        assert_eq!(walk(r"T:\x.png", &[]), (None, vec![]));
+    }
+
+    #[test]
+    fn a_loop_of_links_is_refused() {
+        assert_eq!(walk(r"C:\l\x.png", &[(r"C:\l", r"C:\m"), (r"C:\m", "l")]).0, None);
+    }
+
+    #[test]
+    fn a_name_that_cannot_be_inspected_is_refused() {
+        let denied = |_: &Path| Err(std::io::ErrorKind::PermissionDenied.into());
+        assert_eq!(real_path(r"C:\a.png", |_| Some(DISK.to_string()), denied), None);
+    }
+
+    /// Junctions need no special rights, unlike symbolic links.
+    fn junction(link: &Path, target: &Path) {
+        let out = std::process::Command::new("cmd").args(["/c", "mklink", "/J", s(link), s(target)]).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    #[test]
+    fn images_load_through_local_junctions() {
+        let t = TempDir::new();
+        let png = t.file(r"real\a.png", b"img");
+        junction(&t.path().join("one"), png.parent().unwrap());
+        junction(&t.path().join("two"), &t.path().join("one"));
+        let got = Some(("image/png", b"img".to_vec()));
+        assert_eq!(serve_local_image(s(&t.path().join(r"two\a.png"))), got);
+        // As written by a document in a sibling folder.
+        t.file(r"doc\d.md", "x");
+        assert_eq!(serve_local_image(s(&t.path().join(r"doc\..\one\a.png"))), got);
+    }
+
+    /// Runs where symbolic links may be created (Developer Mode, or as administrator).
+    #[test]
+    fn symbolic_links_are_followed_only_to_local_places() {
+        use std::os::windows::fs::{symlink_dir, symlink_file};
+        let t = TempDir::new();
+        t.file(r"real\a.png", b"img");
+        if let Err(e) = symlink_dir("real", t.path().join("near")) {
+            // CI has the right, so there this must not be skipped.
+            assert!(std::env::var_os("CI").is_none(), "{e}");
+            return;
+        }
+        symlink_file(r"near\a.png", t.path().join("b.png")).unwrap();
+        assert!(serve_local_image(s(&t.path().join("b.png"))).is_some());
+        // Creating a link does not visit its target, and `.invalid` names never resolve.
+        symlink_dir(r"\\host.invalid\s", t.path().join("far")).unwrap();
+        symlink_file(r"far\a.png", t.path().join("c.png")).unwrap();
+        for no in [r"far\a.png", "c.png"] {
+            let path = t.path().join(no);
+            assert_eq!(real_path(s(&path), drive_device, link_target), None, "{no}");
+            assert_eq!(serve_local_image(s(&path)), None, "{no}");
         }
     }
 
