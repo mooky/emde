@@ -138,6 +138,26 @@ test('shortcuts still work on marker text that is not a callout', () => {
   assert.equal(run(toggleHeading(2), '[!NOTE]', 0), '## [!NOTE]');
 });
 
+test('a bullet on an empty line under the marker keeps the callout', () => {
+  for (const [doc, want] of [
+    ['> [!NOTE]\n> ', '> [!NOTE]\n>\n> - '],
+    ['>[!tip]\n>', '>[!tip]\n>\n>- '],
+    ['  > [!WARNING]\n  > \n> body', '  > [!WARNING]\n  >\n  > - \n> body'],
+  ]) {
+    const at = doc.indexOf('\n') + 1;
+    const end = doc.indexOf('\n', at);
+    const out = run(toggleList(false), doc, end < 0 ? doc.length : end);
+    assert.equal(out, want, doc);
+    assert.equal(render(out).labels.length, 1, doc);
+    assert.ok(render(out).lines[2].has('cm-li'), doc);
+  }
+  // A number needs no blank line, and neither does a bullet further down or outside a quote.
+  assert.equal(run(toggleList(true), '> [!NOTE]\n> ', 12), '> [!NOTE]\n> 1. ');
+  assert.equal(run(toggleList(false), '> [!NOTE]\n> a\n> ', 16), '> [!NOTE]\n> a\n> - ');
+  assert.equal(run(toggleList(false), '> [!NOTE]\n', 10), '> [!NOTE]\n- ');
+  assert.equal(render('> [!NOTE]\n- ').labels.length, 1);
+});
+
 test('the card preview and the editor agree on which lines are callouts', () => {
   const before = [
     '', 'text', '> a', '> a\nlazy', '> a\n- item', '> a\n- item\nlazy', '> a\n1. item', '> a\n2. item', '> a\n---',

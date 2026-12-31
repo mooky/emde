@@ -811,6 +811,15 @@ export const MAX_MATH_HTML = 400_000;
 
 const WORD = /[A-Za-z0-9$]/;
 
+// Dollars with the same quotation marks right around them, as in `"$" or "$"`, are only mentioned:
+// they neither open nor close a formula. A regular expression source, matched at the first dollar.
+export const QUOTED_DOLLAR = `(?:${['""', "''", '“”', '‘’'].map(([open, close]) => String.raw`(?<=${open})\$\$?(?=${close})`).join('|')})`;
+const QUOTED_AT = new RegExp(QUOTED_DOLLAR, 'y');
+const quoted = (text, pos) => {
+  QUOTED_AT.lastIndex = pos;
+  return QUOTED_AT.test(text);
+};
+
 // The `$…$` or `$$…$$` formula starting at `pos` of `text`, on one line: { end, tex, display }, or null.
 // A dollar next to a letter or digit on the outside, or a space on the inside, does not delimit one,
 // so that "$5 and $10" stays prose.
@@ -818,7 +827,7 @@ export function mathAt(text, pos) {
   if (text[pos] !== '$' || WORD.test(text[pos - 1] ?? '')) return null;
   let slashes = 0;
   while (text[pos - 1 - slashes] === '\\') slashes++;
-  if (slashes % 2) return null;
+  if (slashes % 2 || quoted(text, pos)) return null;
   const mark = text[pos + 1] === '$' ? 2 : 1;
   const start = pos + mark;
   if (mark === 1 && /^\s?$/.test(text[start] ?? '')) return null;
@@ -830,6 +839,7 @@ export function mathAt(text, pos) {
       // The first dollar closes the formula or there is none.
       const tex = text.slice(start, i);
       if (mark === 2 ? text[i + 1] !== '$' : /\s/.test(text[i - 1])) return null;
+      if (quoted(text, i)) return null;
       if (!tex.trim() || WORD.test(text[i + mark] ?? '')) return null;
       return { end: i + mark, tex, display: mark === 2 };
     }
