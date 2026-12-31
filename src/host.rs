@@ -251,13 +251,9 @@ fn export_suggestion(documents: &HashSet<String>, doc: &str, ext: &str) -> (Opti
 
 /// The path the user picks for an export. The page never supplies it, and the dialog asks before
 /// anything is replaced.
-fn export_dialog(documents: &HashSet<String>, doc: &str, label: &str, ext: &str) -> Option<PathBuf> {
+fn export_dialog(documents: &HashSet<String>, doc: &str, label: &str, ext: &'static str) -> Option<PathBuf> {
     let (dir, name) = export_suggestion(documents, doc, ext);
-    let mut d = rfd::FileDialog::new().add_filter(label, &[ext]).set_file_name(name);
-    if let Some(dir) = dir {
-        d = d.set_directory(dir);
-    }
-    d.save_file()
+    save_dialog_of_type(label, ext, &name, dir.as_deref())
 }
 
 /// Not renamed here: the dialog has only asked about replacing the name it showed.
@@ -387,15 +383,17 @@ fn diagram_suggestion(documents: &HashSet<String>, doc: &str) -> (Option<PathBuf
 }
 
 /// Keeps the save dialog from asking about replacing a file of another kind than `.ext`, which would
-/// be refused after all. The name typed gets the extension added instead, and Save asks about that.
+/// be refused after all. The name typed gets the extension added instead, in the folder it was typed
+/// for, and Save asks about that.
 #[implement(IFileDialogEvents)]
 struct OnlyReplace(&'static str);
 
 impl IFileDialogEvents_Impl for OnlyReplace_Impl {
     fn OnOverwrite(&self, dialog: Ref<IFileDialog>, item: Ref<IShellItem>) -> windows::core::Result<FDE_OVERWRITE_RESPONSE> {
+        let item = item.ok()?;
         // SAFETY: the name is read before it is freed.
         let path = unsafe {
-            let name = item.ok()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let name = item.GetDisplayName(SIGDN_FILESYSPATH)?;
             let path = PathBuf::from(OsString::from_wide(name.as_wide()));
             CoTaskMemFree(Some(name.0.cast_const().cast()));
             path
@@ -406,8 +404,13 @@ impl IFileDialogEvents_Impl for OnlyReplace_Impl {
         if let Some(name) = path.file_name() {
             let mut name = name.to_os_string();
             name.push(format!(".{}", self.0));
+            let dialog = dialog.ok()?;
             // SAFETY: the dialog that is calling is open.
-            unsafe { dialog.ok()?.SetFileName(&HSTRING::from(name.as_os_str()))? };
+            unsafe {
+                // A path typed for another folder leaves the dialog in the one it was showing.
+                dialog.SetFolder(&item.GetParent()?)?;
+                dialog.SetFileName(&HSTRING::from(name.as_os_str()))?;
+            }
         }
         Ok(FDEOR_REFUSE)
     }
@@ -1582,22 +1585,39 @@ mod tests {
 
     /// The handler is asked as the dialog would ask it; no dialog is shown.
     #[test]
-    fn the_diagram_dialog_never_asks_to_replace_another_kind_of_file() {
+    fn a_save_dialog_never_asks_to_replace_another_kind_of_file() {
         let dir = crate::testutil::TempDir::new();
+        let shown = dir.path().join("shown");
+        std::fs::create_dir(&shown).unwrap();
         // SAFETY: COM stays up until the thread ends, and the objects are used on this thread alone.
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-            let events = IFileDialogEvents::from(OnlyReplace("svg"));
-            for (file, answer, renamed) in [
-                ("notes.md", FDEOR_REFUSE, "notes.md.svg"),
-                ("noext", FDEOR_REFUSE, "noext.svg"),
-                ("old.SVG", FDEOR_DEFAULT, "typed"),
+            let item = |path: &Path| -> IShellItem { SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None).unwrap() };
+            let folder_of = |dialog: &IFileSaveDialog| {
+                let name = dialog.GetFolder().unwrap().GetDisplayName(SIGDN_FILESYSPATH).unwrap();
+                let path = std::fs::canonicalize(name.to_string().unwrap()).unwrap();
+                CoTaskMemFree(Some(name.0.cast_const().cast()));
+                path
+            };
+            for (ext, file, answer, renamed) in [
+                ("svg", "notes.md", FDEOR_REFUSE, "notes.md.svg"),
+                ("svg", "noext", FDEOR_REFUSE, "noext.svg"),
+                ("svg", "old.SVG", FDEOR_DEFAULT, "typed"),
+                ("html", "page.md", FDEOR_REFUSE, "page.md.html"),
+                ("html", "old.html", FDEOR_DEFAULT, "typed"),
+                ("pdf", "paper.md", FDEOR_REFUSE, "paper.md.pdf"),
+                ("pdf", "old.pdf", FDEOR_DEFAULT, "typed"),
             ] {
                 let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_ALL).unwrap();
+                dialog.SetFolder(&item(&shown)).unwrap();
                 dialog.SetFileName(&HSTRING::from("typed")).unwrap();
-                let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(dir.file(file, "mine").as_os_str()), None).unwrap();
-                assert_eq!(events.OnOverwrite(&dialog, &item).unwrap(), answer, "{file}");
+                // The file is in another folder than the one the dialog shows.
+                let events = IFileDialogEvents::from(OnlyReplace(ext));
+                assert_eq!(events.OnOverwrite(&dialog, &item(&dir.file(file, "mine"))).unwrap(), answer, "{file}");
                 assert_eq!(dialog.GetFileName().unwrap().to_string().unwrap(), renamed);
+                // Only a refusal moves the dialog, to where the typed file is.
+                let folder = if answer == FDEOR_REFUSE { dir.path() } else { shown.as_path() };
+                assert_eq!(folder_of(&dialog), std::fs::canonicalize(folder).unwrap(), "{file}");
             }
         }
     }
