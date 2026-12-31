@@ -207,3 +207,23 @@ test('formatting keys are not already taken', () => {
   assert.deepEqual(keys.filter((k) => appKeys.includes(k.replace('Mod-', ''))), []);
   assert.deepEqual(keys.filter((k) => k.includes('Alt')), []);
 });
+
+// A range that is not a real SelectionRange only shows once the editor edits again.
+test('typing after bold or italic is kept', () => {
+  const type = (view, text) => view.dispatch(view.state.update(view.state.replaceSelection(text), { userEvent: 'input.type' }));
+  for (const [key, mark] of [['Mod-b', '**'], ['Mod-i', '*']]) {
+    const { run } = formatKeymap.find((b) => b.key === key);
+    for (const [before, after] of [
+      ['a ^ b', `a ${mark}xy^${mark} b`],
+      ['a «b» c', `a ${mark}xy^${mark} c`],
+      [`a «${mark}b${mark}» c`, 'a xy^ c'],
+      ['«a» «b»', `${mark}xy^${mark} ${mark}xy^${mark}`],
+    ]) {
+      const view = editor(before);
+      run(view);
+      type(view, 'x');
+      type(view, 'y');
+      assert.equal(show(view), after, `${key} ${before}`);
+    }
+  }
+});

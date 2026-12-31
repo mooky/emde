@@ -132,7 +132,7 @@ function wrapSel(mark) {
       if (t.startsWith(mark) && t.endsWith(mark) && t.length >= mark.length * 2) {
         return {
           changes: { from: r.from, to: r.to, insert: t.slice(mark.length, t.length - mark.length) },
-          range: { anchor: r.from, head: r.to - mark.length * 2 },
+          range: EditorSelection.range(r.from, r.to - mark.length * 2),
         };
       }
       return {
@@ -141,8 +141,8 @@ function wrapSel(mark) {
           { from: r.to, insert: mark },
         ],
         range: r.empty
-          ? { anchor: r.from + mark.length }
-          : { anchor: r.from + mark.length, head: r.to + mark.length },
+          ? EditorSelection.cursor(r.from + mark.length)
+          : EditorSelection.range(r.from + mark.length, r.to + mark.length),
       };
     });
     view.dispatch(view.state.update(changes, { userEvent: 'input' }));
