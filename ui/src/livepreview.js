@@ -464,13 +464,17 @@ class ImageWidget extends WidgetType {
     if (!this.url) {
       return el('span', 'cm-img-missing', '🖼 ' + (this.alt || this.src) + ' (remote images are disabled)');
     }
+    // CodeMirror reads a change to the widget's own element back into the document as typed text,
+    // so only what is inside it may be swapped.
+    const wrap = el('span');
     const img = el('img', 'cm-img');
     img.alt = this.alt;
     img.src = this.url;
     img.addEventListener('error', () => {
       img.replaceWith(el('span', 'cm-img-missing', '🖼 ' + (this.alt || this.src) + ' (not found)'));
     });
-    return img;
+    wrap.append(img);
+    return wrap;
   }
 }
 
