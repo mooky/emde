@@ -6,6 +6,7 @@ import { Decoration, EditorView, ViewPlugin, WidgetType } from '@codemirror/view
 import { syntaxTree } from '@codemirror/language';
 import { call } from './host.js';
 import { fitLabels, flat } from './flat.js';
+import { CALLOUT, calloutLabel } from './preview.js';
 import { sketch, uniquifyIds } from './sketch.js';
 
 export const sourceMode = Facet.define({ combine: (v) => (v.length ? v[v.length - 1] : false) });
@@ -303,6 +304,22 @@ class BulletWidget extends WidgetType {
   }
 }
 
+class CalloutWidget extends WidgetType {
+  constructor(type) {
+    super();
+    this.type = type;
+  }
+  eq(o) {
+    return o.type === this.type;
+  }
+  toDOM() {
+    return el('span', 'cm-callout-label', calloutLabel(this.type));
+  }
+  ignoreEvent() {
+    return false; // a click puts the caret on the line, which shows the source
+  }
+}
+
 class HrWidget extends WidgetType {
   toDOM() {
     return el('span', 'cm-hrw');
@@ -337,19 +354,31 @@ function closedFence(state, node) {
   return state.doc.lineAt(last.from).number > state.doc.lineAt(node.from).number;
 }
 
+// The marker of a GitHub callout: the first line of a top-level quote and nothing else on it.
+function calloutMarker(doc, quote) {
+  if (quote.parent?.name !== 'Document') return null;
+  const text = quote.firstChild?.nextSibling;
+  if (text?.name !== 'Paragraph') return null;
+  const line = doc.lineAt(quote.from);
+  if (text.from > line.to) return null;
+  const m = CALLOUT.exec(doc.sliceString(text.from, line.to));
+  return m && { type: m[1].toLowerCase(), from: text.from, to: text.from + m[1].length + 3 };
+}
+
 function selTouches(state) {
   if (!state.field(revealed)) return () => false;
   const sel = state.selection.ranges;
   return (a, b) => sel.some((r) => r.from <= b && r.to >= a);
 }
 
-function buildInline(view) {
+export function buildInline(view) {
   const state = view.state;
   if (state.facet(sourceMode)) return Decoration.none;
   const doc = state.doc;
   const touches = selTouches(state);
   const lineTouches = (a, b) => touches(doc.lineAt(a).from, doc.lineAt(b).to);
   const out = [];
+  const markers = new Set(); // where callout markers start; they are not links
   const hide = (a, b) => {
     if (b > a) out.push(HIDE.range(a, b));
   };
@@ -408,6 +437,7 @@ function buildInline(view) {
             }
           }
         } else if (name === 'Link') {
+          if (markers.has(node.from)) return false;
           const urlNode = node.node.getChild('URL');
           const url = urlNode ? doc.sliceString(urlNode.from, urlNode.to) : '';
           out.push(
@@ -435,6 +465,17 @@ function buildInline(view) {
           );
         } else if (name === 'Blockquote') {
           lineDecos(node.from, node.to, 'cm-quote');
+          const callout = calloutMarker(doc, node.node);
+          if (callout) {
+            const { type, from, to } = callout;
+            markers.add(from);
+            lineDecos(node.from, node.to, 'cm-callout cm-callout-' + type);
+            out.push(
+              lineTouches(from, to)
+                ? Decoration.mark({ class: 'cm-callout-label' }).range(from, to)
+                : Decoration.replace({ widget: new CalloutWidget(type) }).range(from, to),
+            );
+          }
         } else if (name === 'QuoteMark') {
           if (!lineTouches(node.from, node.to)) {
             const sp = doc.sliceString(node.to, node.to + 1) === ' ' ? 1 : 0;

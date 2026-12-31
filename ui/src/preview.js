@@ -10,6 +10,10 @@ const hide = (line) =>
   );
 const show = (s) => s.replace(/[\u{10ff21}-\u{10ff7e}]/gu, (c) => String.fromCharCode(c.codePointAt(0) - STAND_IN));
 
+// The marker line of a GitHub callout, after the ">".
+export const CALLOUT = /^\[!(note|tip|important|warning|caution)\][ \t]*$/i;
+export const calloutLabel = (type) => type[0].toUpperCase() + type.slice(1).toLowerCase();
+
 function plain(line) {
   const text = line
     .replace(/^\s*(>\s*)+/, '')
@@ -51,12 +55,16 @@ export function previewText(src, max = 200) {
   const out = [];
   let fence = '';
   let length = 0;
+  // Only the first line of a quote can make it a callout.
+  let quoted = false;
   const add = (s) => {
     out.push(s);
     length += s.length;
   };
   for (const raw of text.split(/\r?\n/)) {
     if (length >= max) break;
+    const opens = !quoted;
+    quoted = /^ {0,3}>/.test(raw) || (quoted && !/^\s*$|^ {0,3}(#{1,6}\s|```|~~~)/.test(raw));
     const f = /^\s{0,3}(`{3,}|~{3,})/.exec(raw);
     if (fence) {
       if (f && f[1].startsWith(fence)) fence = '';
@@ -65,6 +73,12 @@ export function previewText(src, max = 200) {
     }
     if (f) {
       fence = f[1];
+      continue;
+    }
+    const quote = opens && /^ {0,3}>[ \t]?/.exec(raw);
+    const callout = quote && CALLOUT.exec(raw.slice(quote[0].length).trimStart());
+    if (callout) {
+      add(calloutLabel(callout[1]) + ':');
       continue;
     }
     const line = hide(raw);
