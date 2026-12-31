@@ -77,12 +77,17 @@ The themes are `default`, `base`, `dark`, `forest`, `neutral`, `neo`, `neo-dark`
 | `Ctrl+S` / `Ctrl+Shift+S` | Save / save as |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
 | `Ctrl+B` / `Ctrl+I` | Bold / italic |
+| `Ctrl+K` / `Ctrl+E` | Link / inline code |
+| `Ctrl+1` … `Ctrl+6` | Heading level 1 to 6 |
+| `Ctrl+Shift+8` / `Ctrl+Shift+9` | Bulleted / numbered list |
 | `Ctrl+F` or `Ctrl+H` | Find and replace |
 | `Ctrl+/` | Toggle source mode |
 | `Ctrl+Shift+L` | Toggle sidebar |
 | `Ctrl+Shift+D` | Cycle theme |
 | `Ctrl+Click` | Follow a link |
 | `F6` / `Shift+F6` | Move between the top bar, sidebar and editor |
+
+Press a link, code, heading or list shortcut again to remove the formatting. Pasting a web or mail address over selected text makes it a link, except in code.
 
 ## Requirements
 
