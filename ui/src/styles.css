@@ -117,7 +117,7 @@ body.nosidebar #sidebar { display: none; }
 #modal { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: flex; align-items: center; justify-content: center; z-index: 10; }
 #modal[hidden] { display: none; }
 #modal .box { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 18px 20px; min-width: 320px; max-width: 480px; box-shadow: 0 8px 30px rgba(0,0,0,.3); }
-#modal p { margin: 0 0 16px; white-space: pre-line; overflow-wrap: anywhere; }
+#modal p { margin: 0 0 16px; max-height: calc(100vh - 120px); overflow-y: auto; white-space: pre-line; overflow-wrap: anywhere; }
 #modal .row { display: flex; gap: 8px; justify-content: flex-end; }
 
 /* ---- editor ---- */

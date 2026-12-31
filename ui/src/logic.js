@@ -102,6 +102,18 @@ export function inTurn(run) {
   return turn;
 }
 
+// What an open dialog makes inert, so that nothing there can take keyboard focus and typing cannot reach
+// the document. The window buttons stay usable, so they must not be inside any of these.
+export const BEHIND_DIALOG = ['brand', 'tabbar', 'body'];
+
+// Returns what undoes it.
+export function holdBehind(parts) {
+  for (const p of parts) p.inert = true;
+  return () => {
+    for (const p of parts) p.inert = false;
+  };
+}
+
 // The text a save should write, or null if the tab was closed while the save waited: a closed tab's
 // stored state is stale.
 export const openDoc = (tabs, t, docOf) => (tabs.includes(t) ? docOf(t) : null);
@@ -221,8 +233,9 @@ export async function restoreTabs(session, readFile, readRecovery) {
       path = null;
     }
     const r = path ? await readFile(path) : null;
-    if (r?.refused) refused.push({ path, error: r.error });
-    const tab = { id, path: null, text: rec, savedText: '', eol: '\n', bom: !!x.bom, mtime: 0, conflict: false, deleted: false, sel: x.sel || 0 };
+    // `kept`: the unsaved text opens as an untitled tab instead.
+    if (r?.refused) refused.push({ path, error: r.error, kept: rec != null });
+    const tab = { id, path: null, text: rec, savedText: '', eol: x.eol || '\n', bom: !!x.bom, mtime: 0, conflict: false, deleted: false, sel: x.sel || 0 };
     if (r?.ok) {
       const disk = r.text.replace(/\r\n?/g, '\n');
       // Changed on disk under unsaved text: keep the old mtime, so that saving asks before overwriting.
@@ -238,7 +251,7 @@ export async function restoreTabs(session, readFile, readRecovery) {
       });
     } else if (r?.missing && rec != null) {
       // The file is gone: the tab keeps its name and is marked, and nothing writes it unasked.
-      Object.assign(tab, { path, eol: x.eol || '\n', mtime: x.mtime || 0, deleted: true });
+      Object.assign(tab, { path, mtime: x.mtime || 0, deleted: true });
     } else if (rec == null) {
       // A missing file, or lost recovery text, has nothing to show; an empty new tab does.
       if (x.path || x.dirty) continue;

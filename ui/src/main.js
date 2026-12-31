@@ -6,7 +6,7 @@ import { env, refreshFx, revealFx, revealed, sourceMode } from './livepreview.js
 import { previewText } from './preview.js';
 import {
   IMG_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
-  restoreTabs, sessionData, tabScrollStep, tabMouseDown, closeFromStrip, tabCloser, inTurn, tabSettler, openDoc, unsaved, diskAction,
+  restoreTabs, sessionData, tabScrollStep, tabMouseDown, closeFromStrip, tabCloser, inTurn, tabSettler, openDoc, unsaved, diskAction, holdBehind, BEHIND_DIALOG,
 } from './logic.js';
 import { call, onHost, send } from './host.js';
 import { onLinkClick } from './links.js';
@@ -55,9 +55,11 @@ function ask(text, buttons) {
     const box = el('div', 'box');
     box.append(el('p', null, text));
     const row = el('div', 'row');
+    const release = holdBehind(BEHIND_DIALOG.map($));
     const done = (i) => {
       dismiss = null;
       m.hidden = true;
+      release(); // before the editor is focused
       window.removeEventListener('keydown', onKey, true);
       view?.focus();
       resolve(i);
@@ -409,6 +411,7 @@ function autosaveSoon(t) {
 /* ---------- save / open ---------- */
 // `seen` is the disk state the user was told of before choosing to save.
 async function writeTab(t, { as = false, auto = false, seen = null, tries = 0 } = {}) {
+  if (!S.tabs.includes(t)) return true; // closed while this save waited: ask nothing
   let path = t.path;
   // The mtime the file must still have (0: there must be none). Null after the save dialog, which asks itself.
   let expect = null;
@@ -1062,7 +1065,7 @@ async function restoreSession() {
     view.setState(t.state);
   }
   for (const message of lost) report(message);
-  for (const x of refused) openFailed(x.path, x.error);
+  for (const x of refused) openFailed(x.path, x.kept ? `${x.error}\nThe unsaved text is now in an Untitled tab.` : x.error);
 }
 
 /* ---------- links ---------- */
