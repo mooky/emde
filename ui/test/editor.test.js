@@ -7,7 +7,7 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 // host.js registers its callbacks on `window` when imported.
 globalThis.window = {};
 const { headings, markdownSupport } = await import('../src/editor.js');
-const { bandOpacity, flat, textOn, widenLabels } = await import('../src/flat.js');
+const { bandOpacity, fitLabels, flat, textOn } = await import('../src/flat.js');
 const { env, imageUrl } = await import('../src/livepreview.js');
 
 test('outline lists headings, not the ones inside code', () => {
@@ -92,15 +92,18 @@ test('background bands are thinned until the ink reads on them', () => {
   assert.ok(bandOpacity('rgb(20, 20, 60)', false) < 0.8);
 });
 
-test('labels merman sizes too narrow get a bounded amount of extra width', () => {
-  const box = (width, centered) => {
-    const attrs = { width };
-    return { attrs, getAttribute: (k) => attrs[k], setAttribute: (k, v) => (attrs[k] = v), closest: () => centered };
+test('a label row wider than its box is narrowed to fit', () => {
+  const row = (length) => {
+    const attrs = {};
+    return { attrs, getComputedTextLength: () => length, setAttribute: (k, v) => (attrs[k] = v) };
   };
-  const boxes = [box('40', true), box('1000', false)];
-  widenLabels({ getAttribute: () => 'kanban', querySelectorAll: () => boxes });
-  assert.deepEqual(boxes[0].attrs, { width: '54', x: '-7' });
-  assert.deepEqual(boxes[1].attrs, { width: '1032' });
+  const rows = [row(120), row(80)];
+  const text = { getAttribute: () => '100', querySelectorAll: () => rows };
+  assert.equal(fitLabels({ querySelectorAll: () => [text] }), true);
+  assert.deepEqual(rows[0].attrs, { textLength: '100', lengthAdjust: 'spacingAndGlyphs' });
+  assert.deepEqual(rows[1].attrs, {});
+  // Not laid out yet: to be tried again.
+  assert.equal(fitLabels({ querySelectorAll: () => [{ ...text, querySelectorAll: () => [row(0)] }] }), false);
 });
 
 test('a chosen text color is painted as the fill of flat diagram text', () => {

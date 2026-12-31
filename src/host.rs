@@ -532,6 +532,218 @@ fn mermaid_engine(cfg: Value) -> merman::MermaidEngine {
     merman::MermaidEngine::new().with_site_config(merman::SourcePresentationConfig::from_value(cfg))
 }
 
+/// The position of the `>` that ends the tag at the start of `s`, not counting one inside quotes.
+fn tag_end(s: &str) -> Option<usize> {
+    let mut quote = None;
+    s.char_indices().find_map(|(i, c)| {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '>' => return Some(i),
+            None => {}
+        }
+        None
+    })
+}
+
+fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    tag.split_once(&format!(" {name}=\""))?.1.split('"').next()
+}
+
+/// The character references in `s` as characters, including mermaid's stand-ins for `#60;` and `#lt;`.
+fn decode_entities(s: &str) -> String {
+    let s = s.replace("ﬂ°°", "&#").replace("ﬂ°", "&").replace("¶ß", ";");
+    let mut parts = s.split('&');
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let found = part.split_once(';').and_then(|(name, rest)| {
+            let c = match name {
+                "amp" => '&',
+                "lt" => '<',
+                "gt" => '>',
+                "quot" => '"',
+                "apos" => '\'',
+                "nbsp" => '\u{a0}',
+                _ => {
+                    let n = name.strip_prefix('#')?;
+                    let code = match n.strip_prefix(['x', 'X']) {
+                        Some(hex) => u32::from_str_radix(hex, 16),
+                        None => n.parse(),
+                    };
+                    char::from_u32(code.ok()?).filter(|c| !c.is_control())?
+                }
+            };
+            Some((c, rest))
+        });
+        match found {
+            Some((c, rest)) => {
+                out.push(c);
+                out.push_str(rest);
+            }
+            None => {
+                out.push('&');
+                out.push_str(part);
+            }
+        }
+    }
+    out
+}
+
+fn escape_text(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// The text of an HTML label, one entry per line the markup itself breaks.
+fn html_text(mut html: &str) -> Vec<String> {
+    let mut text = String::new();
+    while let Some(start) = html.find('<') {
+        text.push_str(&html[..start].replace('\n', " "));
+        let Some(end) = tag_end(&html[start..]) else {
+            html = "";
+            break;
+        };
+        let name = html[start + 1..start + end].split([' ', '/', '\n']).find(|n| !n.is_empty()).unwrap_or("");
+        if matches!(name, "br" | "p" | "div" | "li" | "tr") {
+            text.push('\n');
+        }
+        html = &html[start + end + 1..];
+    }
+    text.push_str(html);
+    decode_entities(&text)
+        .split('\n')
+        .map(|l| l.split([' ', '\t', '\r']).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "))
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+/// `lines` broken into rows of at most `max` characters. A longer word is split.
+fn wrap(lines: &[String], max: usize) -> Vec<String> {
+    let mut rows = vec![];
+    for line in lines {
+        let mut row: Vec<char> = vec![];
+        for word in line.split(' ') {
+            let mut word: Vec<char> = word.chars().collect();
+            if !row.is_empty() && row.len() + 1 + word.len() > max {
+                rows.push(row.drain(..).collect());
+            }
+            if !row.is_empty() {
+                row.push(' ');
+            }
+            while word.len() > max {
+                rows.push(word.drain(..max).collect());
+            }
+            row.append(&mut word);
+        }
+        rows.push(row.into_iter().collect());
+    }
+    rows
+}
+
+/// An SVG `<text>` holding what the `<foreignObject>` with this opening tag and content showed.
+/// `anchor` says which edge of the box the text hangs from. `data-width` is the room it has; the UI
+/// narrows a line the font draws wider than that.
+fn svg_label(tag: &str, html: &str, anchor: &str, kanban: bool, card: bool) -> String {
+    let lines = html_text(html);
+    if lines.is_empty() {
+        return String::new();
+    }
+    let number = |name| attr(tag, name).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+    let (x, y, width, height) = (number("x"), number("y"), number("width"), number("height"));
+    let room = html
+        .split_once("max-width: ")
+        .and_then(|(_, v)| v.split_once("px")?.0.parse::<f64>().ok())
+        .unwrap_or(width)
+        - if kanban { 10.0 } else { 0.0 };
+    // As many rows as the box was sized for. 24px is a line, 7.5px an average character; Venn
+    // text is larger.
+    let em = if tag.contains("venn-text") { 10.0 } else { 7.5 };
+    let allowed = ((height / 24.0).round() as usize).max(lines.len());
+    let mut max = ((room / em) as usize).max(1);
+    // A kanban card is as tall as the rows merman made, so wrapped text is spread over that many.
+    if card && lines.len() == 1 {
+        let longest = lines.iter().flat_map(|l| l.split(' ')).map(|w| w.chars().count()).max();
+        max = longest.unwrap_or(1).min(max);
+    }
+    let mut rows = if allowed > 1 { wrap(&lines, max) } else { lines.clone() };
+    while rows.len() > allowed {
+        max += 1;
+        rows = wrap(&lines, max);
+    }
+    let x = match anchor {
+        "start" => x,
+        "end" => x + width,
+        _ if card => x + width.min(room) / 2.0,
+        _ => x + width / 2.0,
+    };
+    let color = html
+        .match_indices("color:")
+        .find(|(i, _)| html[..*i].ends_with(['"', ';', ' ']))
+        .and_then(|(i, m)| html[i + m.len()..].split([';', '"']).next())
+        .map_or_else(String::new, |c| format!(r#" style="fill:{}""#, c.replace("!important", "").trim()));
+    // Text on an architecture icon is white, as merman styles it.
+    let (class, color) = match html.contains(r#"class="node-icon-text""#) {
+        true => (r#" class="icon-text""#, r#" style="fill:#fff""#.to_string()),
+        false => ("", color),
+    };
+    let mut out = format!(
+        r#"<text{class} x="{x}" y="{}" text-anchor="{anchor}" dominant-baseline="central" data-width="{room}"{color}>"#,
+        y + height / 2.0
+    );
+    for (i, row) in rows.iter().enumerate() {
+        let dy = if i == 0 { 0.0 - 0.75 * (rows.len() - 1) as f64 } else { 1.5 };
+        out.push_str(&format!(r#"<tspan x="{x}" dy="{dy}em">{}</tspan>"#, escape_text(row)));
+    }
+    out.push_str("</text>");
+    out
+}
+
+/// Replaces every `<foreignObject>`, which holds HTML, with plain SVG text. merman writes some
+/// whatever `htmlLabels` says.
+fn plain_labels(svg: &str) -> String {
+    const OPEN: &str = "<foreignObject";
+    const CLOSE: &str = "</foreignObject>";
+    let kanban = svg.contains(r#"aria-roledescription="kanban""#);
+    let mut out = String::with_capacity(svg.len());
+    let mut rest = svg;
+    // Which label of a kanban card this is: title, ticket, assignee.
+    let mut nth = 0;
+    while let Some(start) = rest.find(OPEN) {
+        let before = &rest[..start];
+        if before.contains(r#"<g class="node "#) {
+            nth = 0;
+        }
+        out.push_str(before);
+        rest = &rest[start..];
+        let Some(end) = tag_end(rest) else {
+            return out;
+        };
+        let tag = &rest[..end];
+        rest = &rest[end + 1..];
+        let mut html = "";
+        if !tag.ends_with('/') {
+            let close = rest.find(CLOSE).unwrap_or(rest.len());
+            html = &rest[..close];
+            rest = rest.get(close + CLOSE.len()..).unwrap_or("");
+        }
+        nth += 1;
+        // A `<switch>` already carries its own SVG text for the same label.
+        if out.ends_with("<switch>") {
+            continue;
+        }
+        // Kanban card labels hug one side unless they wrap. Everything else is centered.
+        let in_card = kanban && out.rfind(r#"<g class="node "#) > out.rfind(r#"class="cluster-label""#);
+        let anchor = match (in_card && !html.contains("display: table;"), nth) {
+            (false, _) => "middle",
+            (true, 3) => "end",
+            (true, _) => "start",
+        };
+        out.push_str(&svg_label(tag, html, anchor, kanban, in_card));
+    }
+    out.push_str(rest);
+    out
+}
+
 /// `hand` is the app's diagram theme. A diagram's own theme or look wins over it.
 fn render_mermaid(src: &str, dark: bool, hand: bool) -> Result<Diagram, String> {
     let src = src.to_string();
@@ -572,7 +784,7 @@ fn render_mermaid(src: &str, dark: bool, hand: bool) -> Result<Diagram, String> 
             cfg
         };
         let out = merman::Renderer::new().with_presentation_engine(mermaid_engine(cfg)).render_svg(&src);
-        out.map(|o| Diagram { svg: o.svg().to_string(), card, sketch }).map_err(|e| e.to_string())
+        out.map(|o| Diagram { svg: plain_labels(o.svg()), card, sketch }).map_err(|e| e.to_string())
     })
     .map_err(|_| "renderer panicked".to_string())?
 }
@@ -1146,24 +1358,100 @@ mod tests {
         }
     }
 
+    /// A diagram of each family merman draws, with markup wherever a label goes.
+    fn labelled(family: &str) -> &'static str {
+        match family {
+            "flowchart" => "flowchart TD\n  subgraph s[\"§\"]\n  A[\"§\"]-->|\"§\"|B\n  end",
+            "swimlane" => "swimlane-beta\n  subgraph s[\"§\"]\n  A[\"§\"]-->|\"§\"|B\n  end",
+            "mindmap" => "mindmap\n  root[\"§\"]\n    a[\"§\"]",
+            "architecture" => "architecture-beta\n  service a \"Seen §\" [Name]",
+            "zenuml" => "zenuml\n  A->B: §",
+            "sequence" => "sequenceDiagram\n  actor a as §\n  a->>a: §\n  Note over a: §",
+            "c4" => "C4Context\n  Person(a, \"§\", \"§\")\n  System(b, \"§\")\n  Rel(a, b, \"§\")",
+            "kanban" => "kanban\n  todo[\"§\"]\n    t1[\"§\"]@{ ticket: \"§\", assigned: \"§\" }",
+            "class" => "classDiagram\n  class A[\"§\"]\n  note for A \"§\"",
+            "er" => "erDiagram\n  A[\"§\"]\n  A ||--o{ B : \"§\"",
+            "gantt" => "gantt\n  title §\n  section §\n  § :a1, 2024-01-01, 3d",
+            "info" => "info",
+            "pie" => "pie title §\n  \"§\" : 3",
+            "requirement" => "requirementDiagram\n  element e {\n    type: \"§\"\n  }",
+            "timeline" => "timeline\n  title §\n  2024 : §",
+            "gitGraph" => "gitGraph\n  commit id: \"§\" tag: \"§\"",
+            "state" => "stateDiagram-v2\n  state \"§\" as a\n  [*] --> a : §",
+            "journey" => "journey\n  title §\n  section §\n    §: 5: §",
+            "quadrantChart" => "quadrantChart\n  title §\n  \"§\": [0.3, 0.6]",
+            "sankey" => "sankey-beta\n\"§\",b,10",
+            "packet" => "packet-beta\n  0-15: \"§\"",
+            "xychart" => "xychart-beta\n  title \"§\"\n  x-axis [\"§\", b]\n  bar [1, 2]",
+            "block" => "block-beta\n  a[\"§\"] b\n  a -- \"§\" --> b",
+            "eventmodeling" => "eventmodeling\ntf 01 ui CartUI\ntf 02 cmd AddItem [[D]]\ndata D {\n  a: \"§\"\n}",
+            "treeView" => "treeView-beta\n  \"§\"\n    \"child\"",
+            "radar" => "radar-beta\n  title §\n  axis a[\"§\"], b[\"B\"], c[\"C\"]\n  curve x[\"§\"]{1,2,3}",
+            "ishikawa" => "ishikawa-beta\n  §\n    Cause",
+            "treemap" => "treemap-beta\n\"§\"\n  \"§\": 3",
+            "railroad" => "railroad-ebnf-beta\n  rule = \"§\" ;",
+            "venn" => "venn-beta\n  set A[\"§\"]\n    text t1[\"§\"]\n  set B\n  union A,B",
+            "wardley" => "wardley-beta\n  title §\n  component Tea [0.79, 0.61]",
+            "cynefin" => "cynefin-beta\n  title §\n  complex\n    \"§\"",
+            "usecase" => "usecase-beta\n  actor User\n  Login[\"§\"]\n  User -- \"§\" --> Login",
+            "agentflow" => "agentflow-beta\n  A[\"§\"] --> B",
+            _ => panic!("no sample for the new diagram family {family}"),
+        }
+    }
+
     #[test]
-    fn a_document_cannot_turn_html_labels_on() {
-        let image = "<img src='https://example.com/x.png'>";
-        let diagrams = [
-            format!("flowchart TD\n  A[\"{image}\"]-->|\"{image}\"|B"),
-            format!("classDiagram\n  class A[\"{image}\"]"),
-            format!("stateDiagram-v2\n  state \"{image}\" as a\n  [*] --> a"),
-        ];
+    fn every_diagram_type_draws_labels_as_svg_text_only() {
+        let markup = "<img src=x> <b>Bold</b>";
         let heads = [
-            "%%{init: {'htmlLabels': true}}%%",
-            "%%{init: {'flowchart': {'htmlLabels': true}, 'class': {'htmlLabels': true}}}%%",
-            "---\nconfig:\n  htmlLabels: true\n  flowchart:\n    htmlLabels: true\n  secure: []\n---",
+            "",
+            "%%{init: {'htmlLabels': true}}%%\n",
+            "%%{init: {'flowchart': {'htmlLabels': true}, 'class': {'htmlLabels': true}, 'kanban': {'htmlLabels': true}}}%%\n",
+            "%%{init: {'theme': 'forest', 'themeVariables': {'htmlLabels': true}, 'securityLevel': 'loose'}}%%\n",
+            "---\nconfig:\n  htmlLabels: true\n  look: handDrawn\n  flowchart:\n    htmlLabels: true\n  secure: []\n---\n",
         ];
-        for head in heads {
-            for (diagram, hand) in diagrams.iter().flat_map(|d| [(d, false), (d, true)]) {
-                let svg = render_mermaid(&format!("{head}\n{diagram}"), false, hand).unwrap().svg;
-                assert!(!svg.contains("<foreignObject") && !svg.contains("<img"), "{head}\n{diagram}\n{svg}");
+        for family in merman::diagram_family_selectors() {
+            let sample = labelled(family.logical_family_kind).replace('§', markup);
+            for (head, hand) in heads.iter().flat_map(|h| [(h, false), (h, true)]) {
+                let src = format!("{head}{sample}");
+                let svg = match render_mermaid(&src, false, hand) {
+                    Ok(d) => d.svg,
+                    Err(e) => panic!("{src}\n{e}"),
+                };
+                for element in ["<foreignObject", "<img", "<div", "<span", "<p>", "<p ", "<b>", "<br"] {
+                    assert!(!svg.contains(element), "{element}\n{src}\n{svg}");
+                }
             }
         }
+    }
+
+    /// The rows of every `<text>` in `svg` that was made from an HTML label.
+    fn labels(svg: &str) -> Vec<String> {
+        svg.split("<text")
+            .skip(1)
+            .filter_map(|t| t.split_once("</text>"))
+            .filter(|(t, _)| t.contains("data-width="))
+            .map(|(t, _)| t.split("</tspan>").filter_map(|r| r.rsplit_once('>')).map(|r| r.1).collect::<Vec<_>>().join("|"))
+            .collect()
+    }
+
+    #[test]
+    fn replaced_labels_keep_their_text() {
+        let render = |src: &str| labels(&render_mermaid(src, false, false).unwrap().svg);
+        let kanban = "kanban\n  todo[To do]\n    t1[\"A long task title that must wrap onto more than one line\"]@{ ticket: \"T-1\", assigned: \"sam\" }\n    t2[\"<b>Bold</b> a<br>b &amp; c #60;d#62;\"]";
+        assert_eq!(
+            render(kanban),
+            ["To do", "A long task title|that must wrap onto|more than one line", "T-1", "sam", "Bold a|b &amp; c &lt;d&gt;"]
+        );
+        let svg = render_mermaid(kanban, false, false).unwrap().svg;
+        for (text, anchor) in [("To do", "middle"), ("T-1", "start"), ("sam", "end")] {
+            let before = &svg[..svg.find(&format!(">{text}</tspan>")).unwrap()];
+            assert!(before.rsplit_once("<text").unwrap().1.contains(&format!("text-anchor=\"{anchor}\"")), "{text}");
+        }
+        assert_eq!(render("architecture-beta\n  service a \"Hi\" [Name]"), ["Hi"]);
+        assert_eq!(render(labelled("venn").replace('§', "Some text").as_str()), ["Some text"]);
+        assert_eq!(render("eventmodeling\ntf 01 ui CartUI"), ["CartUI"]);
+        // Journey has SVG text of its own beside each HTML label.
+        let journey = render_mermaid("journey\n  section Morning\n    Tea: 5: Me", false, false).unwrap().svg;
+        assert!(journey.contains(">Morning</tspan>") && journey.contains(">Tea</tspan>"), "{journey}");
     }
 }

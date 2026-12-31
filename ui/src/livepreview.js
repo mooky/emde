@@ -5,7 +5,7 @@ import { Facet, StateEffect, StateField } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, WidgetType } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
 import { call } from './host.js';
-import { flat, widenLabels } from './flat.js';
+import { fitLabels, flat } from './flat.js';
 import { sketch, uniquifyIds } from './sketch.js';
 
 export const sourceMode = Facet.define({ combine: (v) => (v.length ? v[v.length - 1] : false) });
@@ -202,13 +202,14 @@ class MermaidWidget extends WidgetType {
         const svg = wrap.querySelector('svg');
         if (svg) {
           uniquifyIds(svg);
-          widenLabels(svg);
           // A diagram that names a theme keeps its colors, on that theme's background.
           if (r.card) {
             wrap.classList.add('themed');
             wrap.style.backgroundColor = r.card;
           } else if (r.sketch) sketch(svg, this.src);
           else flat(svg, this.dark);
+          // Measured once it is on screen; a widget from the cache is not in the page yet.
+          new ResizeObserver((_, seen) => fitLabels(svg) && seen.disconnect()).observe(wrap);
         }
       } else {
         wrap.classList.add('err');
