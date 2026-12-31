@@ -73,6 +73,13 @@
     <div id="quick-note" role="status"></div>
   </div>
 </div>
+<div id="search" role="dialog" aria-modal="true" aria-label="Search in folder" hidden>
+  <div class="box">
+    <input id="search-input" type="text" role="combobox" aria-expanded="true" aria-controls="search-list" aria-autocomplete="list" aria-label="Text to search for" placeholder="Search in the open folder" maxlength="200" autocomplete="off" spellcheck="false">
+    <div id="search-list" role="listbox" aria-label="Matches"></div>
+    <div id="search-note" role="status"></div>
+  </div>
+</div>
 <div id="modal" hidden></div>
 <script src="app.js"></script>
 </body>

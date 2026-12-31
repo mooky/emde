@@ -392,3 +392,58 @@ export async function locate(path, stat, gone) {
   if (st.exists) return st.isDir ? 'folder' : 'file';
   return (await gone(path)) ? 'missing' : 'unavailable';
 }
+
+/* ---- search in the folder ---- */
+
+// Runs the newest query only. `call` asks the host, `cancel` stops whatever it is doing, and `show` gets
+// the answer to the query last given to `run`, never that of an earlier one.
+export function searchRunner({ call, cancel, show, delay }) {
+  let latest = 0;
+  let timer;
+  const stop = () => {
+    latest++;
+    clearTimeout(timer);
+    cancel();
+  };
+  return {
+    stop,
+    // False if there is nothing to look for.
+    run(query) {
+      stop();
+      if (!query.trim()) return false;
+      const mine = latest;
+      timer = setTimeout(async () => {
+        const result = await call(query);
+        if (mine === latest) show(result);
+      }, delay);
+      return true;
+    },
+  };
+}
+
+// The line under the results: how many there are, and everything that was left out.
+export function searchNote({ ok, error, files, truncated, skipped }) {
+  if (!ok) return `Could not search: ${error}.`;
+  const count = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+  const lines = files.reduce((n, f) => n + f.lines.length, 0);
+  const notes = [lines ? `${count(lines, 'line')} in ${count(files.length, 'file')}.` : 'No matches.'];
+  if (truncated.results) notes.push('Not every match is shown; type more to narrow the search.');
+  if (truncated.files) notes.push('The folder is too large or deep to search all of it.');
+  const left = [
+    [skipped.large, 'over 2 MB'],
+    [skipped.online, 'online only'],
+    [skipped.notText, 'not UTF-8 text'],
+    [skipped.unreadable, 'unreadable'],
+  ];
+  const why = left.filter(([n]) => n).map(([n, what]) => `${n} ${what}`);
+  if (why.length) notes.push(`Files not searched: ${why.join(', ')}.`);
+  return notes.join(' ');
+}
+
+// What to select in `line`, the text now on a match's line: the match where it was found, else its first
+// place on the line, else the start of the line, as the file may have changed since the search.
+export function matchRange(line, { col, len, start, text }) {
+  const found = text.slice(start, start + len);
+  const at = line.slice(col, col + len) === found ? col : line.indexOf(found);
+  return at < 0 ? [0, 0] : [at, at + len];
+}

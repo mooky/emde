@@ -6,7 +6,7 @@ import {
   IMG_RE, MD_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
   restoreTabs, sessionData, tabIsDirty, tabScrollStep,
   MAX_RECENT, addRecent, dropRecent, readRecent, quickItems, filterQuick, locate,
-  movedPath, holdTurns, closeFromStrip, holdBehind, BEHIND_DIALOG, tabCloser, tabMouseDown, inTurn, tabSettler, openDoc, diskAction, unsaved,
+  searchRunner, searchNote, matchRange, movedPath, holdTurns, closeFromStrip, holdBehind, BEHIND_DIALOG, tabCloser, tabMouseDown, inTurn, tabSettler, openDoc, diskAction, unsaved,
 } from '../src/logic.js';
 
 test('path helpers', () => {
@@ -637,4 +637,56 @@ test('a held tab neither saves nor is checked until the rename or delete is over
   // A failure releases the tabs too.
   await assert.rejects(holdTurns(turn, [a], () => Promise.reject(new Error('no'))));
   assert.equal(await turn(a, () => 'free'), 'free');
+});
+
+test('only the newest search is run and shown', async () => {
+  const sleep = (ms = 5) => new Promise((r) => setTimeout(r, ms));
+  const asked = [];
+  const answers = {};
+  const shown = [];
+  let cancels = 0;
+  const s = searchRunner({
+    delay: 0,
+    cancel: () => cancels++,
+    call: (q) => new Promise((resolve) => ((answers[q] = resolve), asked.push(q))),
+    show: (r) => shown.push(r),
+  });
+  s.run('a');
+  s.run('ab'); // before 'a' was sent
+  await sleep();
+  assert.deepEqual(asked, ['ab']);
+  s.run('abc'); // 'ab' is still being searched
+  await sleep();
+  answers.abc('new');
+  answers.ab('old');
+  await sleep();
+  assert.deepEqual(shown, ['new']);
+  s.run('abcd');
+  await sleep();
+  s.stop(); // the panel closed or the folder changed
+  answers.abcd('late');
+  await sleep();
+  assert.deepEqual(shown, ['new']);
+  assert.equal(cancels, 5);
+  assert.equal(s.run('  '), false);
+});
+
+test('the search note says what was found and what was left out', () => {
+  const skipped = { large: 0, online: 0, notText: 0, unreadable: 0 };
+  const truncated = { results: false, files: false };
+  const note = (files, over = {}) => searchNote({ ok: true, files, truncated, skipped, ...over });
+  assert.equal(note([]), 'No matches.');
+  assert.equal(note([{ lines: [1] }]), '1 line in 1 file.');
+  assert.equal(
+    note([{ lines: [1, 2] }, { lines: [3] }], { truncated: { results: true, files: true }, skipped: { ...skipped, large: 1, online: 2 } }),
+    '3 lines in 2 files. Not every match is shown; type more to narrow the search. The folder is too large or deep to search all of it. Files not searched: 1 over 2 MB, 2 online only.',
+  );
+  assert.equal(searchNote({ ok: false, error: 'the folder cannot be read' }), 'Could not search: the folder cannot be read.');
+});
+
+test('a match is selected where it is now', () => {
+  const match = { col: 6, len: 4, start: 4, text: 'the Word' };
+  assert.deepEqual(matchRange('- say Word', match), [6, 10]);
+  assert.deepEqual(matchRange('Word moved', match), [0, 4]);
+  assert.deepEqual(matchRange('gone', match), [0, 0]);
 });
