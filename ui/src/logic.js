@@ -344,6 +344,178 @@ export const MAX_EXPORT_IMAGES = 96 << 20;
 
 export const isPrintKey = (e) => (e.ctrlKey || e.metaKey) && !e.altKey && e.shiftKey && e.key.toLowerCase() === 'p';
 
+export const isQuickKey = (e) => (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'p';
+export const isSearchKey = (e) => (e.ctrlKey || e.metaKey) && !e.altKey && e.shiftKey && e.key.toLowerCase() === 'f';
+
+/* ---- app shortcuts and help ---- */
+
+// The app's own Ctrl shortcuts. A chord without Shift also fires with it held, so the ones with Shift
+// come first. Every chord here has to be in HELP, which the tests check.
+export const APP_KEYS = [
+  ['Ctrl+Shift+O', 'openFolder'],
+  ['Ctrl+O', 'openFile'],
+  ['Ctrl+Shift+S', 'saveAs'],
+  ['Ctrl+S', 'save'],
+  ['Ctrl+Shift+E', 'diagramMenu'],
+  ['Ctrl+N', 'newTab'],
+  ['Ctrl+W', 'closeTab'],
+  ['Ctrl+/', 'toggleSource'],
+  ['Ctrl+Shift+L', 'toggleSidebar'],
+  ['Ctrl+,', 'viewSettings'],
+  ['Ctrl+Shift+D', 'cycleTheme'],
+  ['Ctrl+Shift+Tab', 'prevTab'],
+  ['Ctrl+Tab', 'nextTab'],
+  ['Ctrl+PageUp', 'prevTab'],
+  ['Ctrl+PageDown', 'nextTab'],
+];
+
+export function appCommand(e) {
+  if (!(e.ctrlKey || e.metaKey)) return null;
+  const k = e.key.toLowerCase();
+  const found = APP_KEYS.find(([chord]) => {
+    const key = chord.split('+').pop().toLowerCase();
+    // AltGr arrives as Ctrl+Alt, and some layouts type a character with it on the comma key.
+    return key === k && (e.shiftKey || !chord.includes('Shift+')) && !(key === ',' && e.altKey);
+  });
+  return found ? found[1] : null;
+}
+
+// What the help view lists: every keyboard and mouse shortcut, as [keys, what they do].
+export const HELP = [
+  {
+    title: 'Files and tabs',
+    rows: [
+      [['Ctrl+N'], 'New file'],
+      [['Ctrl+O'], 'Open a file'],
+      [['Ctrl+Shift+O'], 'Open a folder'],
+      [['Ctrl+S'], 'Save'],
+      [['Ctrl+Shift+S'], 'Save as'],
+      [['Ctrl+W'], 'Close the tab'],
+      [['Ctrl+Tab', 'Ctrl+PageDown'], 'Next tab'],
+      [['Ctrl+Shift+Tab', 'Ctrl+PageUp'], 'Previous tab'],
+      [['Left', 'Right', 'Home', 'End'], 'On the tab bar: choose a tab'],
+      [['Delete'], 'On the tab bar: close the tab'],
+      [['Enter', 'Space'], 'On the tab bar: back to the editor. On a sidebar item: open it'],
+      [['Middle-click'], 'Close a tab'],
+      [['Wheel'], 'Over the tab bar: scroll the tabs'],
+      [['Right-click', 'Shift+F10', 'Menu key'], 'On a sidebar item: file actions'],
+      [['F2'], 'On a sidebar item: rename'],
+      [['Delete'], 'On a sidebar item: move to the Recycle Bin'],
+      [['Drag and drop'], 'Open files and folders, or insert images'],
+    ],
+  },
+  {
+    title: 'Editing and formatting',
+    rows: [
+      [['Ctrl+B'], 'Bold'],
+      [['Ctrl+I'], 'Italic'],
+      [['Ctrl+K'], 'Link'],
+      [['Ctrl+E'], 'Inline code'],
+      [['Ctrl+1', 'Ctrl+2', 'Ctrl+3', 'Ctrl+4', 'Ctrl+5', 'Ctrl+6'], 'Heading level 1 to 6'],
+      [['Ctrl+Shift+8'], 'Bulleted list'],
+      [['Ctrl+Shift+9'], 'Numbered list'],
+      [['Ctrl+Z'], 'Undo'],
+      [['Ctrl+Y', 'Alt+U'], 'Redo'],
+      [['Ctrl+X', 'Ctrl+C', 'Ctrl+V'], 'Cut, copy, paste (a pasted image is saved beside the document)'],
+      [['Enter'], 'New line, continuing a list or quote'],
+      [['Shift+Enter'], 'New line'],
+      [['Ctrl+Enter'], 'New line below'],
+      [['Backspace', 'Delete'], 'Delete a character; Backspace also removes list and quote markers'],
+      [['Ctrl+Backspace', 'Ctrl+Delete'], 'Delete a word'],
+      [['Ctrl+Shift+K'], 'Delete the line'],
+      [['Tab', 'Ctrl+]'], 'Indent (Tab outside tables)'],
+      [['Shift+Tab', 'Ctrl+['], 'Outdent (Shift+Tab outside tables)'],
+      [['Ctrl+Alt+\\'], 'Fix the indentation'],
+      [['Alt+Up', 'Alt+Down'], 'Move the line up or down'],
+      [['Alt+Shift+Up', 'Alt+Shift+Down'], 'Copy the line up or down'],
+      [['Alt+Shift+A'], 'Comment out'],
+      [['Alt+L'], 'Select the line'],
+      [['Ctrl+A'], 'Select everything'],
+      [['Ctrl+D'], 'Select the next occurrence'],
+      [['Ctrl+Alt+Up', 'Ctrl+Alt+Down'], 'Add a cursor above or below'],
+      [['Ctrl+Click'], 'Add a cursor (away from links)'],
+      [['Esc'], 'Back to one cursor, no selection'],
+      [['Esc then Tab'], 'Let Tab leave the editor, once'],
+      [['Ctrl+M'], 'Switch Tab between indenting and leaving the editor'],
+      [['Click'], 'On a task box: tick or untick it'],
+    ],
+  },
+  {
+    title: 'Tables',
+    rows: [
+      [['Tab'], 'Next cell, adding a row after the last'],
+      [['Shift+Tab'], 'Previous cell'],
+      [['Alt+Shift+T'], 'Tidy the table'],
+      [['Alt+Shift+B'], 'Insert a column before'],
+      [['Alt+Shift+I'], 'Insert a column after'],
+      [['Alt+Shift+D'], 'Delete the column'],
+      [['Alt+Shift+L'], 'Align the column left'],
+      [['Alt+Shift+C'], 'Align the column center'],
+      [['Alt+Shift+R'], 'Align the column right'],
+    ],
+  },
+  {
+    title: 'Search and navigation',
+    rows: [
+      [['Ctrl+P'], 'Quick open: folder files and recent files and folders'],
+      [['Ctrl+Shift+F'], 'Search in the open folder'],
+      [['Up', 'Down', 'PageUp', 'PageDown', 'Enter'], 'In quick open and folder search: choose and open'],
+      [['Ctrl+F', 'Ctrl+H'], 'Find and replace'],
+      [['F3', 'Ctrl+G'], 'Find next'],
+      [['Shift+F3', 'Ctrl+Shift+G'], 'Find previous'],
+      [['Enter', 'Shift+Enter'], 'In the find box: next or previous. In the replace box, Enter replaces'],
+      [['Ctrl+Alt+G'], 'Go to a line'],
+      [['Ctrl+Click'], 'Follow a link or footnote'],
+      [['Left', 'Right', 'Up', 'Down'], 'Move the cursor'],
+      [['Ctrl+Left', 'Ctrl+Right'], 'Move by word'],
+      [['Alt+Left', 'Alt+Right'], 'Move by Markdown element'],
+      [['Home', 'End'], 'Start or end of the line'],
+      [['Ctrl+Home', 'Ctrl+End'], 'Start or end of the document'],
+      [['PageUp', 'PageDown'], 'Page up or down'],
+      [['Shift+movement'], 'Extend the selection with any of the moves above'],
+      [['Ctrl+Shift+\\'], 'Jump to the matching bracket'],
+      [['F6', 'Shift+F6'], 'Move between the top bar, sidebar and editor'],
+    ],
+  },
+  {
+    title: 'View',
+    rows: [
+      [['F1'], 'Open or close this help'],
+      [['Ctrl+/'], 'Switch between live preview and source'],
+      [['Ctrl+Shift+L'], 'Show or hide the sidebar'],
+      [['Ctrl+Shift+D'], 'Cycle the theme'],
+      [['Ctrl+,'], 'View settings: theme, line width, zoom, spelling'],
+      [['Ctrl++'], 'Zoom in'],
+      [['Ctrl+-'], 'Zoom out'],
+      [['Ctrl+0'], 'Reset the zoom'],
+      [['Ctrl+Wheel'], 'Zoom'],
+      [['Up', 'Down', 'Home', 'End'], 'In a menu: move between items'],
+      [['Esc'], 'Close a menu, dialog or panel'],
+      [['Drag'], 'On the sidebar edge: resize it'],
+      [['Left', 'Right'], 'On the focused sidebar edge: resize it'],
+      [['Double-click'], 'On the sidebar edge: reset the width. On the title bar: maximize or restore'],
+      [['Alt+F4'], 'Close emde'],
+    ],
+  },
+  {
+    title: 'Export and print',
+    rows: [
+      [['Ctrl+Shift+P'], 'Print the document'],
+      [['Ctrl+Shift+E'], 'Copy or save a diagram'],
+      [['Right-click'], 'On a diagram: copy or save it'],
+      [['Ctrl+,'], 'View settings, which holds Export HTML, Export PDF and Print'],
+    ],
+  },
+];
+
+export const FEATURES = [
+  'Live preview hides Markdown markup except where you are editing.',
+  'Tables, task lists, callouts, footnotes, front matter, math and Mermaid diagrams are supported.',
+  'The sidebar has a file tree, an article list and an outline.',
+  'Autosave covers files that have been saved once; unsaved text comes back at the next start.',
+  'Export to HTML or PDF, or print, from the view menu.',
+];
+
 // The name shown in the file's title bar: the document's, without its folder or extension.
 export const exportTitle = (path) => (path ? baseName(path).replace(/(?!^)\.[^.]*$/, '') : 'Untitled');
 

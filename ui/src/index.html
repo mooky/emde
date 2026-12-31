@@ -30,7 +30,7 @@
     <div id="winctl">
       <button id="win-min" type="button" title="Minimize" aria-label="Minimize"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true"><path d="M3 8.5h10"/></svg></button>
       <button id="win-max" type="button" aria-label="Maximize"><svg class="when-normal" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1"/></svg><svg class="when-maximized" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true"><rect x="3.5" y="5.5" width="7" height="7" rx="1"/><path d="M5.5 5.5v-2h7v7h-2"/></svg></button>
-      <button id="win-close" type="button" title="Close" aria-label="Close"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></button>
+      <button id="win-close" type="button" title="Close (Alt+F4)" aria-label="Close"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></button>
     </div>
   </header>
   <div id="body">
@@ -47,6 +47,7 @@
       <div id="editor"></div>
       <div id="status">
         <span id="st-path"></span><span id="st-right"></span>
+        <button id="help-btn" type="button" title="Help (F1)" aria-label="Help" aria-haspopup="dialog">?</button>
         <button id="theme-btn" type="button" popovertarget="theme" aria-haspopup="menu" title="View settings (Ctrl+,). Ctrl+Shift+D cycles the theme.">
           <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></svg>
         </button>
@@ -94,6 +95,12 @@
     <input id="search-input" type="text" role="combobox" aria-expanded="true" aria-controls="search-list" aria-autocomplete="list" aria-label="Text to search for" placeholder="Search in the open folder" maxlength="200" autocomplete="off" spellcheck="false">
     <div id="search-list" role="listbox" aria-label="Matches"></div>
     <div id="search-note" role="status"></div>
+  </div>
+</div>
+<div id="help" role="dialog" aria-modal="true" aria-labelledby="help-title" hidden>
+  <div class="box">
+    <div class="head"><h2 id="help-title">Help</h2><button id="help-close" type="button" title="Close help (Esc, F1)">Close</button></div>
+    <div id="help-body" tabindex="0" role="region" aria-label="Shortcuts and features"></div>
   </div>
 </div>
 <div id="modal" hidden></div>
