@@ -14,7 +14,7 @@ import { rust } from '@codemirror/lang-rust';
 import { yaml } from '@codemirror/lang-yaml';
 import { frontMatter, reparseNewFrontMatter } from './frontmatter.js';
 import { blockField, livePlugin, revealOnInput, revealed, sourceMode } from './livepreview.js';
-import { escapeLabel, linkUrl } from './logic.js';
+import { escapeLabel, linkUrl, pastedImages } from './logic.js';
 
 export const modeComp = new Compartment();
 
@@ -179,6 +179,18 @@ export function pasteUrl(view, pasted) {
   }), 'input.paste');
 }
 
+// Images are handed to `save`, which inserts their links; a URL over a selection links it. False
+// leaves the paste to the editor.
+export function handlePaste(view, data, save) {
+  if (view.state.readOnly) return false;
+  const images = pastedImages(data);
+  if (images.length && save) {
+    save(images);
+    return true;
+  }
+  return pasteUrl(view, data?.getData('text/plain') ?? '');
+}
+
 // The part of each selected line that inline code can go around.
 function codeSegments(state, { from, to }) {
   const out = [];
@@ -338,7 +350,7 @@ export const formatKeymap = [
   { key: 'Mod-Shift-9', run: toggleList(true) },
 ];
 
-export function baseExtensions({ onChange, source }) {
+export function baseExtensions({ onChange, source, onImages }) {
   return [
     history(),
     drawSelection(),
@@ -358,7 +370,7 @@ export function baseExtensions({ onChange, source }) {
       ...historyKeymap,
       ...defaultKeymap,
     ]),
-    EditorView.domEventHandlers({ paste: (e, view) => !view.state.readOnly && pasteUrl(view, e.clipboardData?.getData('text/plain') ?? '') }),
+    EditorView.domEventHandlers({ paste: (e, view) => handlePaste(view, e.clipboardData, onImages) }),
     EditorView.contentAttributes.of({ spellcheck: 'true' }),
     EditorView.editorAttributes.compute([sourceMode], (s) => ({ class: s.facet(sourceMode) ? 'cm-source' : 'cm-live' })),
     modeComp.of(sourceMode.of(!!source)),
