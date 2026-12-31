@@ -14,7 +14,10 @@ use windows::Win32::UI::Shell::{
     SHCreateItemFromParsingName, FILEOPERATION_FLAGS, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO,
     FOF_NO_UI, TSF_DELETE_RECYCLE_IF_POSSIBLE,
 };
-use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumePathNameW, MoveFileW};
+use windows_sys::Win32::Storage::FileSystem::{
+    GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, MoveFileW,
+};
+use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
 
 /// The shell cannot recycle a path this long (MAX_PATH, less the final NUL), and may delete it for good.
 const MAX_SHELL_PATH: usize = 259;
@@ -150,33 +153,107 @@ pub fn rename(root: &str, path: &str, name: &str) -> Result<String, String> {
     Ok(join(dir, &name))
 }
 
-/// Network, removable and other drives have no Recycle Bin, and a shell delete there is permanent.
-fn has_fixed_drive(path: &str) -> bool {
+/// The folder the volume holding `path` is mounted at, NUL terminated. None unless it is a fixed
+/// drive: network, removable and other drives have no Recycle Bin, and a shell delete there is permanent.
+fn fixed_volume(path: &str) -> Option<[u16; 512]> {
     const DRIVE_FIXED: u32 = 3;
     let mut volume = [0u16; 512];
     let name = wide(Path::new(path));
-    unsafe {
+    let fixed = unsafe {
         GetVolumePathNameW(name.as_ptr(), volume.as_mut_ptr(), volume.len() as u32) != 0
             && GetDriveTypeW(volume.as_ptr()) == DRIVE_FIXED
+    };
+    fixed.then_some(volume)
+}
+
+const BIN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume";
+const POLICY_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
+
+/// A number in the registry: `Ok(None)` if it is not set, an error if it is there but cannot be read.
+fn registry_number(hive: HKEY, key: &str, value: &str) -> Result<Option<u32>, ()> {
+    let (key, value) = (wide(Path::new(key)), wide(Path::new(value)));
+    let (mut data, mut size) = (0u32, 4u32);
+    let data_ptr = (&mut data as *mut u32).cast();
+    let status = unsafe {
+        RegGetValueW(hive, key.as_ptr(), value.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), data_ptr, &mut size)
+    };
+    match status {
+        0 => Ok(Some(data)),
+        2 => Ok(None), // ERROR_FILE_NOT_FOUND
+        _ => Err(()),
     }
 }
 
-/// Fails if anything in the folder `dir` has a path the shell cannot handle. Links are not followed.
-fn check_lengths(dir: &Path) -> Result<(), String> {
+/// The size an item must be under to fit in the Recycle Bin of the volume `id` (`{guid}`), which holds
+/// `disk` bytes, going by its settings and the group policies. An error if the bin is off, or if that
+/// cannot be told. The settings are only read, through `read`.
+fn bin_limit(id: &str, disk: u64, read: impl Fn(HKEY, &str, &str) -> Result<Option<u32>, ()>) -> Result<u64, String> {
+    let unknown = || format!("the Recycle Bin settings for this drive cannot be read, so nothing was deleted");
+    let off = || format!("the Recycle Bin is turned off, so nothing was deleted");
+    let get = |hive, key: &str, value| read(hive, key, value).map_err(|()| unknown());
+    let key = format!(r"{BIN_KEY}\{id}");
+    let set = |value| get(HKEY_CURRENT_USER, &key, value)?.ok_or_else(unknown);
+    if set("NukeOnDelete")? != 0 {
+        return Err(off());
+    }
+    let mut limit = u64::from(set("MaxCapacity")?) << 20; // in MB
+    for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        if get(hive, POLICY_KEY, "NoRecycleFiles")?.is_some_and(|v| v != 0) {
+            return Err(off());
+        }
+        // The policy's size is a percentage of the drive.
+        if let Some(percent) = get(hive, POLICY_KEY, "RecycleBinSize")? {
+            limit = limit.min(disk / 100 * u64::from(percent.min(100)));
+        }
+    }
+    Ok(limit)
+}
+
+/// `bin_limit` for the volume holding `path`.
+fn volume_bin_limit(path: &str) -> Result<u64, String> {
+    let volume = fixed_volume(path).ok_or_else(|| format!("this drive has no Recycle Bin, so nothing was deleted"))?;
+    let unknown = || format!("the Recycle Bin settings for this drive cannot be read, so nothing was deleted");
+    let mut name = [0u16; 64];
+    let mut disk = 0u64;
+    let found = unsafe {
+        GetVolumeNameForVolumeMountPointW(volume.as_ptr(), name.as_mut_ptr(), name.len() as u32) != 0
+            && GetDiskFreeSpaceExW(volume.as_ptr(), std::ptr::null_mut(), &mut disk, std::ptr::null_mut()) != 0
+    };
+    if !found {
+        return Err(unknown());
+    }
+    // `\\?\Volume{guid}\`
+    let name = String::from_utf16_lossy(&name);
+    let id = name.find('{').zip(name.find('}')).map(|(a, b)| &name[a..=b]).ok_or_else(unknown)?;
+    bin_limit(id, disk, registry_number)
+}
+
+/// What a file of `len` bytes counts for: whole clusters.
+fn on_disk(len: u64) -> u64 {
+    len.div_ceil(4096).saturating_mul(4096)
+}
+
+/// The size of everything in the folder `dir`. Fails if anything there has a path the shell cannot
+/// handle. Links are not followed.
+fn folder_size(dir: &Path) -> Result<u64, String> {
+    let mut total = 0u64;
     let mut stack = vec![dir.to_path_buf()];
     while let Some(dir) = stack.pop() {
         for e in std::fs::read_dir(&dir).map_err(|e| e.to_string())? {
             let e = e.map_err(|e| e.to_string())?;
             let path = e.path();
             if crate::plain_path(&path.to_string_lossy()).encode_utf16().count() > MAX_SHELL_PATH {
-                return Err(format!("it holds a path too long for the Recycle Bin, so {NO_BIN}"));
+                return Err(format!("it holds a path too long for the Recycle Bin, so nothing was deleted"));
             }
-            if e.file_type().map_err(|e| e.to_string())?.is_dir() {
+            let kind = e.file_type().map_err(|e| e.to_string())?;
+            if kind.is_dir() {
                 stack.push(path);
+            } else if kind.is_file() {
+                total = total.saturating_add(on_disk(e.metadata().map_err(|e| e.to_string())?.len()));
             }
         }
     }
-    Ok(())
+    Ok(total)
 }
 
 /// Stops the delete of anything the shell is not going to put in the Recycle Bin: a bin that is off or
@@ -279,20 +356,26 @@ fn shell_delete(path: &str, flags: FILEOPERATION_FLAGS) -> Result<(), String> {
 
 /// Moves a file or folder in the open folder to the Recycle Bin, or does nothing and says why.
 pub fn delete(root: &str, path: &str) -> Result<(), String> {
+    delete_within(root, path, volume_bin_limit)
+}
+
+/// `delete`, with `limit` telling how large an item the Recycle Bin of its drive takes.
+fn delete_within(root: &str, path: &str, limit: impl Fn(&str) -> Result<u64, String>) -> Result<(), String> {
     let (real, meta) = item(root, path)?;
     let plain = crate::plain_path(&real.to_string_lossy());
-    if !has_fixed_drive(&plain) {
-        return Err(format!("this drive has no Recycle Bin, so {NO_BIN}"));
-    }
+    let limit = limit(&plain)?;
     if plain.encode_utf16().count() > MAX_SHELL_PATH {
-        return Err(format!("the path is too long for the Recycle Bin, so {NO_BIN}"));
+        return Err(format!("the path is too long for the Recycle Bin, so nothing was deleted"));
     }
     // The shell drops a final dot or space, and would then delete a different file.
     if plain.split('\\').any(|p| p.ends_with(['.', ' '])) {
-        return Err(format!("Windows cannot handle a name ending in a dot or space, so {NO_BIN}"));
+        return Err(format!("Windows cannot handle a name ending in a dot or space, so nothing was deleted"));
     }
-    if meta.is_dir() {
-        check_lengths(&real)?;
+    let size = if meta.is_dir() { folder_size(&real)? } else { on_disk(meta.len()) };
+    // The sink does not catch this: for a single file too large for the bin, the shell still says it
+    // will recycle it, and then deletes it for good.
+    if size >= limit {
+        return Err(format!("it is too large for the Recycle Bin, so nothing was deleted"));
     }
     shell_delete(&plain, RECYCLE)
 }
@@ -456,6 +539,57 @@ mod tests {
         std::fs::remove_dir_all(t.path().join("long")).unwrap();
     }
 
+    #[test]
+    fn an_item_that_does_not_fit_in_the_bin_is_left_alone() {
+        let t = TempDir::new();
+        let root = s(t.path());
+        let file = t.file("big.md", [b'x'; 5000]);
+        t.file("folder/a.md", "a");
+        t.file("folder/sub/b.md", "b");
+        // The file takes two clusters, and so do the folder's two small files.
+        for name in ["big.md", "folder"] {
+            let r = delete_within(root, &format!(r"{root}\{name}"), |_| Ok(8192));
+            assert!(r.unwrap_err().contains("too large"), "{name}");
+            let r = delete_within(root, &format!(r"{root}\{name}"), |_| Err("unreadable".into()));
+            assert_eq!(r, Err("unreadable".to_string()), "{name}");
+        }
+        assert_eq!(std::fs::read(file).unwrap().len(), 5000);
+        assert_eq!(folder_size(&t.path().join("folder")).unwrap(), 8192);
+    }
+
+    #[test]
+    fn the_bin_limit_follows_its_settings_and_the_policies() {
+        const MB: u64 = 1 << 20;
+        type Values = &'static [(HKEY, &'static str, Result<u32, ()>)];
+        let limit = |values: Values| {
+            bin_limit("{id}", 1000 * MB, |hive, key, value| {
+                let volume = ["NukeOnDelete", "MaxCapacity"].contains(&value);
+                assert_eq!(key, if volume { format!(r"{BIN_KEY}\{{id}}") } else { POLICY_KEY.to_string() });
+                values.iter().find(|v| v.0 == hive && v.1 == value).map(|v| v.2).transpose()
+            })
+        };
+        const USER: HKEY = HKEY_CURRENT_USER;
+        const MACHINE: HKEY = HKEY_LOCAL_MACHINE;
+        const ON: (HKEY, &str, Result<u32, ()>) = (USER, "NukeOnDelete", Ok(0));
+        const MAX: (HKEY, &str, Result<u32, ()>) = (USER, "MaxCapacity", Ok(500));
+        assert_eq!(limit(&[ON, MAX]), Ok(500 * MB));
+        assert_eq!(limit(&[ON, MAX, (MACHINE, "RecycleBinSize", Ok(10))]), Ok(100 * MB));
+        assert_eq!(limit(&[ON, MAX, (USER, "RecycleBinSize", Ok(90))]), Ok(500 * MB));
+        assert_eq!(limit(&[ON, MAX, (USER, "NoRecycleFiles", Ok(0))]), Ok(500 * MB));
+        for (values, why) in [
+            (&[(USER, "NukeOnDelete", Ok(1)), MAX] as Values, "turned off"),
+            (&[ON, MAX, (USER, "NoRecycleFiles", Ok(1))], "turned off"),
+            (&[ON, MAX, (MACHINE, "NoRecycleFiles", Ok(1))], "turned off"),
+            (&[], "cannot be read"),
+            (&[ON], "cannot be read"),
+            (&[MAX], "cannot be read"),
+            (&[ON, (USER, "MaxCapacity", Err(()))], "cannot be read"),
+            (&[ON, MAX, (MACHINE, "RecycleBinSize", Err(()))], "cannot be read"),
+        ] {
+            assert!(limit(values).unwrap_err().contains(why), "{values:?}");
+        }
+    }
+
     /// This one really uses the Recycle Bin: it leaves one small file and one folder in it.
     #[test]
     fn delete_moves_to_the_recycle_bin() {
@@ -463,8 +597,10 @@ mod tests {
         let root = s(t.path());
         t.file("emde-test-recycled-file.md", "recycled by an emde test");
         t.file("emde-test-recycled-folder/note.md", "recycled by an emde test");
-        delete(root, &format!(r"{root}\emde-test-recycled-file.md")).unwrap();
-        delete(root, &format!(r"{root}\emde-test-recycled-folder")).unwrap();
+        // Not this machine's settings: a fresh one may have none yet.
+        for name in ["emde-test-recycled-file.md", "emde-test-recycled-folder"] {
+            delete_within(root, &format!(r"{root}\{name}"), |_| Ok(u64::MAX)).unwrap();
+        }
         assert!(t.names().is_empty());
     }
 }
