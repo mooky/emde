@@ -12,6 +12,7 @@ const ICON_ID: u16 = 1;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/emde.ico");
+    println!("cargo:rerun-if-changed=LICENSE");
     if env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         return;
     }
@@ -58,11 +59,14 @@ fn version_info() -> Vec<u8> {
         .iter()
         .flat_map(|v: &u32| v.to_le_bytes())
         .collect();
+    // The licence holds the copyright line, so the two cannot differ.
+    let license = fs::read_to_string("LICENSE").expect("LICENSE");
+    let copyright = license.lines().find(|l| l.starts_with("Copyright")).expect("a copyright line in LICENSE");
     let strings: Vec<Vec<u8>> = [
         ("FileDescription", "emde"),
         ("FileVersion", version.as_str()),
         ("InternalName", "emde"),
-        ("LegalCopyright", "MIT License"),
+        ("LegalCopyright", copyright),
         ("OriginalFilename", "emde.exe"),
         ("ProductName", "emde"),
         ("ProductVersion", version.as_str()),
