@@ -473,6 +473,7 @@ export function searchNote({ ok, error, files, truncated, skipped }) {
     [skipped.notText, 'not UTF-8 text'],
     [skipped.unreadable, 'unreadable'],
   ];
+  if (skipped.folders) notes.push(`${count(skipped.folders, 'folder')} could not be read.`);
   const why = left.filter(([n]) => n).map(([n, what]) => `${n} ${what}`);
   if (why.length) notes.push(`Files not searched: ${why.join(', ')}.`);
   return notes.join(' ');

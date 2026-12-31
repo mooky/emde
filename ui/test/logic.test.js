@@ -673,7 +673,7 @@ test('only the newest search is run and shown', async () => {
 });
 
 test('the search note says what was found and what was left out', () => {
-  const skipped = { large: 0, online: 0, notText: 0, unreadable: 0 };
+  const skipped = { large: 0, online: 0, notText: 0, unreadable: 0, folders: 0 };
   const truncated = { results: false, files: false };
   const note = (files, over = {}) => searchNote({ ok: true, files, truncated, skipped, ...over });
   assert.equal(note([]), 'No matches.');
@@ -681,6 +681,11 @@ test('the search note says what was found and what was left out', () => {
   assert.equal(
     note([{ lines: [1, 2] }, { lines: [3] }], { truncated: { results: true, files: true }, skipped: { ...skipped, large: 1, online: 2 } }),
     '3 lines in 2 files. Not every match is shown; type more to narrow the search. The folder is too large or deep to search all of it. Files not searched: 1 over 2 MB, 2 online only.',
+  );
+  assert.equal(note([], { skipped: { ...skipped, folders: 1 } }), 'No matches. 1 folder could not be read.');
+  assert.equal(
+    note([], { skipped: { ...skipped, unreadable: 1, folders: 2 } }),
+    'No matches. 2 folders could not be read. Files not searched: 1 unreadable.',
   );
   assert.equal(searchNote({ ok: false, error: 'the folder cannot be read' }), 'Could not search: the folder cannot be read.');
 });
