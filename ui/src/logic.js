@@ -636,3 +636,73 @@ export function pngSize(width, height) {
   const scale = Math.min(2, PNG_SIDE / width, PNG_SIDE / height, Math.sqrt(PNG_AREA / (width * height)));
   return { width: Math.max(1, Math.floor(width * scale)), height: Math.max(1, Math.floor(height * scale)) };
 }
+
+/* ---------- tables ---------- */
+// The cells of a table row as the live view shows them.
+export function splitRow(line) {
+  let s = line.trim();
+  if (s.startsWith('|')) s = s.slice(1);
+  if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
+  const cells = [];
+  let cur = '';
+  let inCode = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '\\' && s[i + 1] === '|') {
+      cur += '|';
+      i++;
+    } else if (c === '`') {
+      inCode = !inCode;
+      cur += c;
+    } else if (c === '|' && !inCode) {
+      cells.push(cur.trim());
+      cur = '';
+    } else cur += c;
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+const WIDE = /[\u1100-\u115f\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua000-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6\u{20000}-\u{3fffd}\p{Emoji_Presentation}]|\ufe0f/u;
+const NO_WIDTH = /^[\p{Mn}\p{Me}\p{Cf}]+$/u;
+let graphemes;
+
+// How many columns of a monospace font a cell takes.
+export function cellWidth(text) {
+  if (/^[\x20-\x7e]*$/.test(text)) return text.length;
+  graphemes ??= new Intl.Segmenter();
+  let n = 0;
+  for (const { segment } of graphemes.segment(text)) n += NO_WIDTH.test(segment) ? 0 : WIDE.test(segment) ? 2 : 1;
+  return n;
+}
+
+// Beyond this a column is not padded, so that one long cell does not bloat every other row.
+const PAD_LIMIT = 80;
+
+// The lines of a tidied table, header and delimiter first. `rows` is the header and the body, each
+// an array of trimmed cell sources; `aligns` holds '', 'left', 'right' or 'center'. `at[row][col]`
+// is where each cell's text starts in its line; `row` counts as `rows` does.
+export function formatTable(rows, aligns) {
+  const sizes = rows.map((r) => r.map(cellWidth));
+  const widths = aligns.map((_, c) => sizes.reduce((w, r) => Math.max(w, Math.min(r[c], PAD_LIMIT)), 3));
+  const at = [];
+  const lines = rows.map((row, r) => {
+    let line = '|';
+    at.push(row.map((text, c) => {
+      const pad = Math.max(0, widths[c] - sizes[r][c]);
+      const before = aligns[c] === 'right' ? pad : aligns[c] === 'center' ? pad >> 1 : 0;
+      line += ' ' + ' '.repeat(before);
+      const start = line.length;
+      line += text + ' '.repeat(pad - before) + ' |';
+      return start;
+    }));
+    return line;
+  });
+  const delimiter = aligns.map((a, c) => {
+    const left = a === 'left' || a === 'center' ? ':' : '';
+    const right = a === 'right' || a === 'center' ? ':' : '';
+    return left + '-'.repeat(widths[c] - left.length - right.length) + right;
+  });
+  lines.splice(1, 0, `| ${delimiter.join(' | ')} |`);
+  return { lines, at };
+}

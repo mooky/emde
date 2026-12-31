@@ -7,7 +7,7 @@ import { syntaxTree } from '@codemirror/language';
 import { call } from './host.js';
 import { fitLabels, flat } from './flat.js';
 import { definedLabels, isFootnoteDef, normLabel } from './links.js';
-import { exportSvg } from './logic.js';
+import { exportSvg, splitRow } from './logic.js';
 import { CALLOUT, calloutLabel } from './preview.js';
 import { sketch, uniquifyIds } from './sketch.js';
 
@@ -68,30 +68,6 @@ export function imageUrl(src) {
   full = full.replace(/\//g, '\\');
   if (!DRIVE_PATH.test(full)) return null;
   return 'http://emde.localhost/file/' + encodeURIComponent(full);
-}
-
-function splitRow(line) {
-  let s = line.trim();
-  if (s.startsWith('|')) s = s.slice(1);
-  if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
-  const cells = [];
-  let cur = '';
-  let inCode = false;
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (c === '\\' && s[i + 1] === '|') {
-      cur += '|';
-      i++;
-    } else if (c === '`') {
-      inCode = !inCode;
-      cur += c;
-    } else if (c === '|' && !inCode) {
-      cells.push(cur.trim());
-      cur = '';
-    } else cur += c;
-  }
-  cells.push(cur.trim());
-  return cells;
 }
 
 const INLINE_RE =
