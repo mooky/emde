@@ -4,7 +4,7 @@ import { EditorState, Text } from '@codemirror/state';
 import {
   IMG_RE, MD_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
   restoreTabs, sessionData, tabIsDirty, tabScrollStep,
-  closeFromStrip, tabCloser, tabMouseDown, inTurn, tabSettler, openDoc, diskAction, unsaved,
+  closeFromStrip, holdBehind, tabCloser, tabMouseDown, inTurn, tabSettler, openDoc, diskAction, unsaved,
 } from '../src/logic.js';
 
 test('path helpers', () => {
@@ -259,6 +259,27 @@ test('a file that is no longer UTF-8 is not restored to its path, and is reporte
   // The unsaved text survives as an untitled tab, which autosave never writes.
   assert.deepEqual(out.map((t) => [t.id, t.path, t.text]), [['a', null, 'mine \ufffd']]);
   assert.deepEqual(refused.map((x) => x.path), ['C:\\a.md', 'C:\\b.md']);
+});
+
+test('text restored into an untitled tab keeps its line endings, and the refusal says where it went', async () => {
+  const tabs = [openTab('a', 'C:\\a.md', 'mine\nmore', { saved: 'x', eol: '\r\n' }), openTab('b', null, 'new\ntext', { eol: '\r\n' }), openTab('c', 'C:\\c.md', 'c')];
+  const session = JSON.parse(JSON.stringify(sessionData(tabs, tabs[0], {})));
+  const recovery = { a: 'mine\nmore', b: 'new\ntext' };
+  const { tabs: out, refused } = await restoreTabs(
+    session,
+    async () => ({ ok: false, refused: true, error: 'not UTF-8' }),
+    async (id) => ({ ok: true, text: recovery[id] }),
+  );
+  assert.deepEqual(out.map((t) => [t.path, t.eol]), [[null, '\r\n'], [null, '\r\n']]);
+  assert.deepEqual(refused.map((x) => x.kept), [true, false]);
+});
+
+test('the app behind a dialog is inert until the dialog closes', () => {
+  const app = { inert: false };
+  const release = holdBehind(app);
+  assert.equal(app.inert, true);
+  release();
+  assert.equal(app.inert, false);
 });
 
 test('a byte order mark is restored from disk, or from the session when the file is gone', async () => {
