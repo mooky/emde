@@ -15,6 +15,7 @@ import { yaml } from '@codemirror/lang-yaml';
 import { frontMatter, reparseNewFrontMatter } from './frontmatter.js';
 import { blockField, livePlugin, revealOnInput, revealed, sourceMode } from './livepreview.js';
 import { footnotes } from './links.js';
+import { calloutMarker } from './preview.js';
 import { MAX_TEX, escapeLabel, formatTable, linkUrl, mathAt, pastedImages, splitRow } from './logic.js';
 
 export const modeComp = new Compartment();
@@ -337,6 +338,14 @@ export function toggleInlineCode(view) {
   }));
 }
 
+// A marker in front of "[!NOTE]" would turn the callout back into a plain quote.
+function marksCallout(state, line) {
+  const pos = line.from + PREFIX.exec(line.text)[0].length;
+  const quote = around(state, pos, 1, (n) => n.name === 'Blockquote' && n.parent?.name === 'Document');
+  const marker = quote && calloutMarker(state.doc, quote);
+  return !!marker && marker.from >= line.from && marker.from <= line.to;
+}
+
 // The lines the selections touch that can take a heading or list marker.
 function markerLines(state) {
   // Parse that far in one go. Extending the tree a line at a time takes minutes on a long document.
@@ -352,7 +361,7 @@ function markerLines(state) {
   const lines = [...numbers].sort((a, b) => a - b).map((n) => state.doc.line(n));
   return lines
     .filter((line) => lines.length === 1 || line.text.replace(/>/g, '').trim())
-    .filter((line) => !touches(state, line, NO_MARKERS))
+    .filter((line) => !touches(state, line, NO_MARKERS) && !marksCallout(state, line))
     .map((line) => {
       const [, quote, indent, marker = '', task = '', hashes = ''] = PREFIX.exec(line.text);
       const setext = around(state, line.from + quote.length + indent.length, 1, (n) => n.name.startsWith('SetextHeading'));

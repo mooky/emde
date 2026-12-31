@@ -1,5 +1,8 @@
 // Plain-text snippet of a Markdown document for the Articles cards.
 
+import { markdownLanguage } from '@codemirror/lang-markdown';
+import { Text } from '@codemirror/state';
+
 // Backslashes that must survive the stripping below are swapped for private-use stand-ins:
 // an escaped punctuation character (\*), and any backslash inside a code span, where it is literal.
 const STAND_IN = 0x10ff00;
@@ -17,6 +20,37 @@ const show = (s) => s.replace(/[\u{10ff21}-\u{10ff7e}]/gu, (c) => String.fromCha
 // The marker line of a GitHub callout, after the ">".
 export const CALLOUT = /^\[!(note|tip|important|warning|caution)\][ \t]*$/i;
 export const calloutLabel = (type) => type[0].toUpperCase() + type.slice(1).toLowerCase();
+
+// The marker of a GitHub callout: the first line of a top-level quote and nothing else on it.
+export function calloutMarker(doc, quote) {
+  if (quote.parent?.name !== 'Document') return null;
+  const text = quote.firstChild?.nextSibling;
+  if (text?.name !== 'Paragraph') return null;
+  const line = doc.lineAt(quote.from);
+  if (text.from > line.to) return null;
+  const m = CALLOUT.exec(doc.sliceString(text.from, line.to));
+  return m && { type: m[1].toLowerCase(), from: text.from, to: text.from + m[1].length + 3 };
+}
+
+// Put in front of each callout marker, so that it is still known after the stripping below.
+const MARK = '\u{10fe00}';
+
+// What makes a quote a callout depends on the blocks around it, so ask the parser.
+function markCallouts(src, parser) {
+  const lines = src.split(/\r?\n/);
+  const source = lines.join('\n');
+  if (!source.includes('[!')) return source;
+  const doc = Text.of(lines);
+  let out = '';
+  let done = 0;
+  for (let node = parser.parse(source).topNode.firstChild; node; node = node.nextSibling) {
+    const marker = node.name === 'Blockquote' && calloutMarker(doc, node);
+    if (!marker) continue;
+    out += source.slice(done, marker.from) + MARK;
+    done = marker.from;
+  }
+  return out + source.slice(done);
+}
 
 function plain(line) {
   const text = line
@@ -53,8 +87,9 @@ const TOKEN = new RegExp(
 
 // The text of headings, body, tables and code in document order,
 // skipping frontmatter, comments, rules and link definitions.
-export function previewText(src, max = 200) {
-  const text = src
+// `parser` is the editor's, so that the two agree on what is a callout.
+export function previewText(src, max = 200, parser = markdownLanguage.parser) {
+  const text = markCallouts(src, parser)
     // The same lines the editor takes as front matter (see frontmatter.js).
     .replace(/^---[ \t]*\r?\n(?:[^\n]*\n)*?(---|\.\.\.)[ \t]*\r?(\n|$)/, '')
     .replace(TOKEN, (_, fenced, run, char, literal) => fenced || literal || '');
@@ -63,16 +98,13 @@ export function previewText(src, max = 200) {
   let length = 0;
   // Inside a `$$` block every line is part of the formula.
   let math = false;
-  // Only the first line of a quote can make it a callout.
-  let quoted = false;
   const add = (s) => {
     out.push(s);
     length += s.length;
   };
-  for (const raw of text.split(/\r?\n/)) {
+  for (const marked of text.split('\n')) {
     if (length >= max) break;
-    const opens = !quoted;
-    quoted = /^ {0,3}>/.test(raw) || (quoted && !/^\s*$|^ {0,3}(#{1,6}\s|```|~~~)/.test(raw));
+    const raw = marked.replace(MARK, '');
     const f = /^\s{0,3}(`{3,}|~{3,})/.exec(raw);
     if (fence) {
       if (f && f[1].startsWith(fence)) fence = '';
@@ -90,8 +122,7 @@ export function previewText(src, max = 200) {
       if (body) add(body);
       continue;
     }
-    const quote = opens && /^ {0,3}>[ \t]?/.exec(raw);
-    const callout = quote && CALLOUT.exec(raw.slice(quote[0].length).trimStart());
+    const callout = raw !== marked && /\[!([a-z]+)\]/i.exec(raw);
     if (callout) {
       add(calloutLabel(callout[1]) + ':');
       continue;

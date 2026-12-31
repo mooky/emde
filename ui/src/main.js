@@ -1,7 +1,7 @@
 import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { ensureSyntaxTree, syntaxTreeAvailable } from '@codemirror/language';
-import { baseExtensions, headings, modeComp, prefs } from './editor.js';
+import { baseExtensions, headings, markdownSupport, modeComp, prefs } from './editor.js';
 import { diagramActions, diagramAt, diagramFile, env, imageUrl, refreshFx, revealFx, revealed, sourceMode } from './livepreview.js';
 import { DOC_CSS, exportBody, exportDocument } from './export.js';
 import { previewText } from './preview.js';
@@ -1325,7 +1325,7 @@ function buildArticles() {
     const top = el('div', 'top');
     top.append(el('span', 't', title));
     r.append(top);
-    const preview = previewText(head);
+    const preview = previewText(head, 200, markdownSupport.language.parser);
     if (preview) r.append(el('div', 'pv', preview));
     r.onclick = onclick;
     box.append(r);
