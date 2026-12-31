@@ -640,6 +640,11 @@ fn wrap(lines: &[String], max: usize) -> Vec<String> {
     rows
 }
 
+/// Whether `value` is a color and nothing that could refer to anything else.
+fn is_plain_color(value: &str) -> bool {
+    value.chars().all(|c| c.is_ascii_alphanumeric() || "#(),.% -!".contains(c)) && !value.to_ascii_lowercase().contains("url(")
+}
+
 /// An SVG `<text>` holding what the `<foreignObject>` with this opening tag and content showed.
 /// `anchor` says which edge of the box the text hangs from. `data-width` is the room it has; the UI
 /// narrows a line the font draws wider than that.
@@ -648,9 +653,11 @@ fn svg_label(tag: &str, html: &str, anchor: &str, kanban: bool, card: bool) -> S
     if lines.is_empty() {
         return String::new();
     }
+    // Settings are read from the markup alone: the text may say anything.
+    let tags: String = html.match_indices('<').filter_map(|(i, _)| tag_end(&html[i..]).map(|e| &html[i..=i + e])).collect();
     let number = |name| attr(tag, name).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
     let (x, y, width, height) = (number("x"), number("y"), number("width"), number("height"));
-    let room = html
+    let room = tags
         .split_once("max-width: ")
         .and_then(|(_, v)| v.split_once("px")?.0.parse::<f64>().ok())
         .unwrap_or(width)
@@ -665,6 +672,10 @@ fn svg_label(tag: &str, html: &str, anchor: &str, kanban: bool, card: bool) -> S
         let longest = lines.iter().flat_map(|l| l.split(' ')).map(|w| w.chars().count()).max();
         max = longest.unwrap_or(1).min(max);
     }
+    // No narrower than this can fit, and a long text would take many tries to get there.
+    if allowed > 1 {
+        max = max.max(lines.iter().map(|l| l.chars().count()).sum::<usize>() / allowed);
+    }
     let mut rows = if allowed > 1 { wrap(&lines, max) } else { lines.clone() };
     while rows.len() > allowed {
         max += 1;
@@ -673,16 +684,16 @@ fn svg_label(tag: &str, html: &str, anchor: &str, kanban: bool, card: bool) -> S
     let x = match anchor {
         "start" => x,
         "end" => x + width,
-        _ if card => x + width.min(room) / 2.0,
         _ => x + width / 2.0,
     };
-    let color = html
+    let color = tags
         .match_indices("color:")
-        .find(|(i, _)| html[..*i].ends_with(['"', ';', ' ']))
-        .and_then(|(i, m)| html[i + m.len()..].split([';', '"']).next())
+        .find(|(i, _)| tags[..*i].ends_with(['"', ';', ' ']))
+        .and_then(|(i, m)| tags[i + m.len()..].split([';', '"']).next())
+        .filter(|c| is_plain_color(c))
         .map_or_else(String::new, |c| format!(r#" style="fill:{}""#, c.replace("!important", "").trim()));
     // Text on an architecture icon is white, as merman styles it.
-    let (class, color) = match html.contains(r#"class="node-icon-text""#) {
+    let (class, color) = match tags.contains(r#"class="node-icon-text""#) {
         true => (r#" class="icon-text""#, r#" style="fill:#fff""#.to_string()),
         false => ("", color),
     };
@@ -727,13 +738,13 @@ fn plain_labels(svg: &str) -> String {
             rest = rest.get(close + CLOSE.len()..).unwrap_or("");
         }
         nth += 1;
-        // A `<switch>` already carries its own SVG text for the same label.
+        // A `<switch>` carries a one-line SVG copy of the label; this one, which wraps, replaces it.
         if out.ends_with("<switch>") {
-            continue;
+            rest = &rest[rest.find("</switch>").unwrap_or(0)..];
         }
-        // Kanban card labels hug one side unless they wrap. Everything else is centered.
+        // Kanban card labels hug one side. Everything else is centered.
         let in_card = kanban && out.rfind(r#"<g class="node "#) > out.rfind(r#"class="cluster-label""#);
-        let anchor = match (in_card && !html.contains("display: table;"), nth) {
+        let anchor = match (in_card, nth) {
             (false, _) => "middle",
             (true, 3) => "end",
             (true, _) => "start",
@@ -1443,15 +1454,45 @@ mod tests {
             ["To do", "A long task title|that must wrap onto|more than one line", "T-1", "sam", "Bold a|b &amp; c &lt;d&gt;"]
         );
         let svg = render_mermaid(kanban, false, false).unwrap().svg;
-        for (text, anchor) in [("To do", "middle"), ("T-1", "start"), ("sam", "end")] {
+        for (text, anchor) in [("To do", "middle"), ("A long task title", "start"), ("T-1", "start"), ("sam", "end")] {
             let before = &svg[..svg.find(&format!(">{text}</tspan>")).unwrap()];
             assert!(before.rsplit_once("<text").unwrap().1.contains(&format!("text-anchor=\"{anchor}\"")), "{text}");
         }
         assert_eq!(render("architecture-beta\n  service a \"Hi\" [Name]"), ["Hi"]);
         assert_eq!(render(labelled("venn").replace('§', "Some text").as_str()), ["Some text"]);
         assert_eq!(render("eventmodeling\ntf 01 ui CartUI"), ["CartUI"]);
-        // Journey has SVG text of its own beside each HTML label.
-        let journey = render_mermaid("journey\n  section Morning\n    Tea: 5: Me", false, false).unwrap().svg;
-        assert!(journey.contains(">Morning</tspan>") && journey.contains(">Tea</tspan>"), "{journey}");
+        // Journey labels wrap, and merman's one-line copy of each is gone.
+        let journey = render_mermaid("journey\n  section Morning\n    Read the overnight messages: 5: Me", false, false).unwrap().svg;
+        assert_eq!(labels(&journey), ["Morning", "Read the overnight|messages"]);
+        assert_eq!(journey.matches(">Morning<").count(), 1, "{journey}");
+    }
+
+    #[test]
+    fn label_text_is_not_read_as_a_setting() {
+        let text = "Set color: white; use max-width: 1px class=\"node-icon-text\"";
+        let svg = svg_label(r#"<foreignObject width="400" height="24""#, &format!("<p>{text}</p>"), "middle", false, false);
+        assert!(!svg.contains("style=") && !svg.contains("icon-text\" x="), "{svg}");
+        assert!(svg.contains(r#"data-width="400""#) && svg.contains(&format!(">{text}</tspan>")), "{svg}");
+        for src in [
+            "kanban\n  todo[To do]\n    t1[\"Set color: white; then ship\"]",
+            "venn-beta\n  set A\n    text t1[\"Use max-width: 1px here\"]\n  set B\n  union A,B",
+        ] {
+            let svg = render_mermaid(src, false, false).unwrap().svg;
+            assert!(!svg.contains("fill:white") && !svg.contains(r#"data-width="1""#), "{svg}");
+        }
+    }
+
+    #[test]
+    fn only_a_plain_color_is_carried_over_to_a_label() {
+        let label = |color: &str| {
+            let html = format!(r#"<span style="color:{color}">a</span>"#);
+            svg_label(r#"<foreignObject width="100" height="24""#, &html, "middle", false, false)
+        };
+        for color in ["red", "#a1B2c3", "rgb(1, 2, 3)", "hsl(240, 100%, 36.2%)", "blue !important"] {
+            assert!(label(color).contains(r#" style="fill:"#), "{color}");
+        }
+        for color in ["url(a.png)", "URL(#a)", "red url(a)", "u\\72l(a)", "a/b", "&quot;a&quot;"] {
+            assert!(!label(color).contains("style="), "{color}");
+        }
     }
 }
