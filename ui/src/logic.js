@@ -362,6 +362,9 @@ export function readRecent(saved) {
   return saved.filter((r) => typeof r?.path === 'string' && r.path).reduceRight((list, r) => addRecent(list, r.path, r.dir === true), []);
 }
 
+// The list after `from`, or a folder above it, was renamed to `to`.
+export const moveRecent = (list, from, to) => readRecent(list.map((r) => ({ ...r, path: movedPath(r.path, from, to) || r.path })));
+
 // One collator: `localeCompare` with options is far slower for thousands of names.
 const byPath = new Intl.Collator(undefined, { numeric: true });
 
@@ -403,6 +406,29 @@ export async function locate(path, stat, gone) {
   const st = await stat(path);
   if (st.exists) return st.isDir ? 'folder' : 'file';
   return (await gone(path)) ? 'missing' : 'unavailable';
+}
+
+// Runs jobs, and gives `show` the text of one that has taken `delay` ms, the newest if there are
+// several, until none that slow is left: then ''. A quick job shows nothing.
+export function slowNotes(show, delay = 300) {
+  const slow = [];
+  return async (text, job) => {
+    const entry = { text };
+    const timer = setTimeout(() => {
+      slow.push(entry);
+      show(text);
+    }, delay);
+    try {
+      return await job();
+    } finally {
+      clearTimeout(timer);
+      const i = slow.indexOf(entry);
+      if (i >= 0) {
+        slow.splice(i, 1);
+        show(slow.at(-1)?.text ?? '');
+      }
+    }
+  };
 }
 
 /* ---- search in the folder ---- */

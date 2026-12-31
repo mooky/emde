@@ -639,13 +639,19 @@ fn stat(path: &str) -> Value {
     json!({ "mtime": mtime_ms(p), "exists": p.exists(), "isDir": p.is_dir() })
 }
 
-/// Whether there is certainly nothing at `path`: not found, on a drive or share that answers. One that
-/// is away reports "not found" too, and what was there may come back.
+/// Whether there is certainly nothing at `path`: not found, on a drive or share that answers, with
+/// every link on the way leading somewhere. What is away reports "not found" too, and may come back.
 fn is_gone(path: &str) -> bool {
     let p = Path::new(path);
     p.is_absolute()
         && matches!(std::fs::metadata(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
         && p.ancestors().last().is_some_and(Path::is_dir)
+        && !p.ancestors().any(leads_nowhere)
+}
+
+/// Whether `path` is a symbolic link or junction whose target does not answer.
+fn leads_nowhere(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink()) && std::fs::metadata(path).is_err()
 }
 
 /// Why a new file cannot be started at `path`, where `stat` found nothing, or None if it can.
@@ -1870,6 +1876,26 @@ mod tests {
         // A drive letter that is not in use stands for one that is away.
         let away = ('D'..='Z').rev().find(|&d| drive_device(d).is_none()).unwrap();
         assert!(!is_gone(&format!(r"{away}:\notes\a.md")));
+    }
+
+    #[test]
+    fn a_path_behind_a_link_whose_target_is_away_is_not_gone() {
+        let t = TempDir::new();
+        t.file(r"there\sub\a.md", "x");
+        let link = t.path().join("link");
+        junction(&link, &t.path().join("there"));
+        junction(&t.path().join("outer"), t.path());
+        let [behind, nested] = [r"link\sub\a.md", r"outer\link\sub\a.md"].map(|p| t.path().join(p));
+        // While the target answers, what is not behind the link is gone as anywhere else.
+        assert!(is_gone(s(&link.join("none.md"))));
+        std::fs::rename(t.path().join("there"), t.path().join("away")).unwrap();
+        for p in [&behind, &nested, &link] {
+            assert!(!stat(s(p))["exists"].as_bool().unwrap(), "{p:?}");
+            assert!(!is_gone(s(p)), "{p:?}");
+        }
+        // The link itself removed: there is nothing to come back.
+        std::fs::remove_dir(&link).unwrap();
+        assert!(is_gone(s(&behind)));
     }
 
     #[test]
