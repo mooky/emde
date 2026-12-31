@@ -84,6 +84,70 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     })
 }
 
+/// The largest image that can be pasted.
+pub const MAX_IMAGE: usize = 32 << 20;
+
+/// The extension for `data` if it starts as one of the image formats a paste may write. SVG is not one:
+/// it can carry script.
+pub fn image_extension(data: &[u8]) -> Option<&'static str> {
+    match data {
+        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => Some("png"),
+        [0xff, 0xd8, 0xff, ..] => Some("jpg"),
+        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => Some("gif"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("webp"),
+        // The four bytes after the size are reserved and zero.
+        [b'B', b'M', _, _, _, _, 0, 0, 0, 0, ..] => Some("bmp"),
+        _ => None,
+    }
+}
+
+/// Standard base64, or None for anything else.
+pub fn decode_base64(s: &str) -> Option<Vec<u8>> {
+    let s = s.trim_end_matches('=');
+    let mut out = Vec::with_capacity(s.len() / 4 * 3 + 3);
+    let (mut acc, mut bits) = (0u32, 0);
+    for c in s.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Writes `data` to a new file in `dir` named after `stamp` and returns the name. Nothing that is
+/// already there is opened, a link included.
+pub fn save_new_image(dir: &Path, stamp: u128, ext: &str, data: &[u8]) -> std::io::Result<String> {
+    for n in 1..1000 {
+        let suffix = if n == 1 { String::new() } else { format!("-{n}") };
+        let name = format!("image-{stamp}{suffix}.{ext}");
+        let path = dir.join(&name);
+        let mut f = match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(f) => f,
+            // A folder of that name is reported as access denied.
+            Err(_) if std::fs::symlink_metadata(&path).is_ok() => continue,
+            Err(e) => return Err(e),
+        };
+        if let Err(e) = f.write_all(data) {
+            drop(f);
+            let _ = std::fs::remove_file(&path);
+            return Err(e);
+        }
+        return Ok(name);
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
+}
+
 pub fn save_session(dir: &Path, json: &str) {
     let _ = write_atomic(&dir.join("session.json"), json.as_bytes());
 }
@@ -223,6 +287,44 @@ mod tests {
         assert!(write_atomic(&p, b"x").is_err());
         assert_eq!(t.names(), ["folder.md"]);
         assert!(write_atomic(&t.path().join("missing").join("a.md"), b"x").is_err());
+    }
+
+    #[test]
+    fn image_types_are_told_by_their_content() {
+        for (data, ext) in [
+            (&b"\x89PNG\r\n\x1a\nrest"[..], "png"),
+            (b"\xff\xd8\xff\xe0", "jpg"),
+            (b"GIF87a", "gif"),
+            (b"GIF89a", "gif"),
+            (b"RIFF\x04\0\0\0WEBPVP8 ", "webp"),
+            (b"BM\x3a\0\0\0\0\0\0\0", "bmp"),
+        ] {
+            assert_eq!(image_extension(data), Some(ext), "{data:?}");
+        }
+        for data in [&b""[..], b"<svg xmlns='http://www.w3.org/2000/svg'/>", b"<?xml version='1.0'?><svg/>", b"MZ\x90\0", b"BM and text", b"RIFF\x04\0\0\0WAVE", b"\x89PNG"] {
+            assert_eq!(image_extension(data), None, "{data:?}");
+        }
+    }
+
+    #[test]
+    fn base64_decodes_every_length_and_refuses_other_text() {
+        for (text, data) in [("", &b""[..]), ("Zg==", b"f"), ("Zm8=", b"fo"), ("Zm9v", b"foo"), ("Zm9vYg==", b"foob"), ("+/8=", &[0xfb, 0xff])] {
+            assert_eq!(decode_base64(text).as_deref(), Some(data), "{text}");
+        }
+        for text in ["Zm9v Zg==", "Zg=a", "data:,Zg==", "Zm-_"] {
+            assert_eq!(decode_base64(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_new_image_never_replaces_a_file() {
+        let t = TempDir::new();
+        t.file("image-7.png", "first");
+        std::fs::create_dir(t.path().join("image-7-2.png")).unwrap();
+        assert_eq!(save_new_image(t.path(), 7, "png", b"new").unwrap(), "image-7-3.png");
+        assert_eq!(std::fs::read(t.path().join("image-7.png")).unwrap(), b"first");
+        assert_eq!(std::fs::read(t.path().join("image-7-3.png")).unwrap(), b"new");
+        assert!(save_new_image(&t.path().join("missing"), 7, "png", b"new").is_err());
     }
 
     #[test]

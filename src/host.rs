@@ -3,6 +3,7 @@ use crate::{store, Proxy, UserEvent, WindowAction};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::path::{Path, PathBuf};
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
@@ -11,6 +12,8 @@ use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
 pub struct Host {
     proxy: Proxy,
     startup: Arc<Mutex<Vec<String>>>,
+    /// The documents read or saved in this run. Images are only pasted beside one of these.
+    documents: Arc<Mutex<HashSet<String>>>,
 }
 
 fn mtime_ms(p: &std::path::Path) -> f64 {
@@ -191,6 +194,60 @@ pub fn serve_local_image(enc: &str) -> Option<(&'static str, Vec<u8>)> {
     let full = std::path::absolute(path).ok()?;
     let data = std::fs::read(real_path(full.to_str()?, drive_device, link_target)?).ok()?;
     Some((mime, data))
+}
+
+/// The folder an image pasted into the document at `doc` is saved in, and what its link starts with:
+/// `assets` beside the document if there is such a folder, else the document's own folder. Links are
+/// resolved as for loading images, and `assets` must not lead out of the document's folder.
+fn image_folder(doc: &str) -> Result<(PathBuf, &'static str), String> {
+    let refused = || "images can only be saved for a document on a local or mapped drive".to_string();
+    if !is_drive_path(doc) {
+        return Err(refused());
+    }
+    let full = std::path::absolute(doc).map_err(|e| e.to_string())?;
+    let (Some(parent), Some(name)) = (full.parent(), full.file_name()) else { return Err(refused()) };
+    // Only a path that has passed `real_path` is followed, to get the disk's own spelling of it.
+    let resolve = |p: &Path| real_path(p.to_str()?, drive_device, link_target).and_then(|p| std::fs::canonicalize(p).ok());
+    let folder = resolve(parent).ok_or_else(refused)?;
+    if std::fs::symlink_metadata(folder.join(name)).is_err() {
+        return Err("the document is not there; save it first".into());
+    }
+    match std::fs::symlink_metadata(folder.join("assets")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((folder, "")),
+        Err(e) => Err(e.to_string()),
+        Ok(m) if m.is_file() => Ok((folder, "")),
+        Ok(_) => resolve(&parent.join("assets"))
+            .filter(|p| p.is_dir() && p.starts_with(&folder))
+            .map(|p| (p, "assets/"))
+            .ok_or_else(|| "the assets folder is a link that leads out of the document's folder".into()),
+    }
+}
+
+/// Saves the pasted image `data` (base64) for the open document `doc`. The page supplies only the
+/// bytes: the folder follows from the document, and the name and type are chosen here.
+fn save_image(documents: &HashSet<String>, doc: &str, data: &str) -> Value {
+    let save = || -> Result<String, String> {
+        if !documents.contains(doc) {
+            return Err("that document is not open".into());
+        }
+        let too_big = || format!("the image is larger than {} MB", store::MAX_IMAGE >> 20);
+        if data.len() > store::MAX_IMAGE.div_ceil(3) * 4 {
+            return Err(too_big());
+        }
+        let bytes = store::decode_base64(data).ok_or("the image data is damaged")?;
+        if bytes.len() > store::MAX_IMAGE {
+            return Err(too_big());
+        }
+        let ext = store::image_extension(&bytes).ok_or("it is not a PNG, JPEG, GIF, WebP or BMP image")?;
+        let (folder, prefix) = image_folder(doc)?;
+        let stamp = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        let name = store::save_new_image(&folder, stamp, ext, &bytes).map_err(|e| e.to_string())?;
+        Ok(format!("{prefix}{name}"))
+    };
+    match save() {
+        Ok(link) => json!({ "ok": true, "link": link }),
+        Err(error) => json!({ "ok": false, "error": error }),
+    }
 }
 
 fn is_md_like(name: &str) -> bool {
@@ -832,12 +889,20 @@ fn render_mermaid(src: &str, dark: bool, hand: bool) -> Result<Diagram, String> 
 
 impl Host {
     pub fn new(proxy: Proxy, startup: Arc<Mutex<Vec<String>>>) -> Self {
-        Host { proxy, startup }
+        Host { proxy, startup, documents: Default::default() }
     }
 
     fn reply(&self, id: &Value, result: Value) {
         let js = format!("window.__host.resolve({}, {})", id, result);
         let _ = self.proxy.send_event(UserEvent::Eval(js));
+    }
+
+    /// Notes `path` as a document if reading or saving it worked.
+    fn remember(&self, path: String, result: Value) -> Value {
+        if result["ok"] == true {
+            self.documents.lock().unwrap().insert(path);
+        }
+        result
     }
 
     pub fn handle(&self, body: &str) {
@@ -896,10 +961,15 @@ impl Host {
                     }
                     json!(d.save_file().map(|p| p.to_string_lossy().to_string()))
                 }
-                "read_file" => read_file(&s("path")),
+                "read_file" => this.remember(s("path"), read_file(&s("path"))),
                 "write_file" => {
                     let bom = msg["bom"].as_bool().unwrap_or(false);
-                    write_file(&s("path"), &s("text"), bom, msg["expect"].as_f64())
+                    this.remember(s("path"), write_file(&s("path"), &s("text"), bom, msg["expect"].as_f64()))
+                }
+                "save_image" => {
+                    // A copy, so that writing a large image does not hold up other commands.
+                    let documents = this.documents.lock().unwrap().clone();
+                    save_image(&documents, &s("doc"), msg["data"].as_str().unwrap_or(""))
                 }
                 "stat" => stat(&s("path")),
                 "new_file" => json!({ "error": new_file_error(&s("path")) }),
@@ -1067,6 +1137,111 @@ mod tests {
         };
         let end = real_path(path, device, link).map(|p| s(&p).strip_prefix(r"\\?\").unwrap().to_string());
         (end, seen.into_inner())
+    }
+
+    const PNG: &str = "iVBORw0KGgo="; // the signature alone
+
+    fn paste(doc: &Path, data: &str) -> Value {
+        save_image(&HashSet::from([s(doc).to_string()]), s(doc), data)
+    }
+
+    /// The names in `dir` other than the document and folders.
+    fn images(dir: &Path) -> Vec<String> {
+        let names = std::fs::read_dir(dir).unwrap().flatten();
+        names.filter(|e| e.file_name().to_string_lossy().starts_with("image-")).map(|e| e.file_name().to_string_lossy().into_owned()).collect()
+    }
+
+    #[test]
+    fn a_pasted_image_is_saved_beside_the_document() {
+        let t = TempDir::new();
+        let doc = t.file("a note.md", "x");
+        let mut links = HashSet::new();
+        for _ in 0..3 {
+            let r = paste(&doc, PNG);
+            let link = r["link"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
+            assert!(link.starts_with("image-") && link.ends_with(".png"), "{link}");
+            assert_eq!(std::fs::read(t.path().join(&link)).unwrap(), b"\x89PNG\r\n\x1a\n");
+            assert!(serve_local_image(s(&t.path().join(&link))).is_some());
+            links.insert(link);
+        }
+        assert_eq!(links.len(), 3);
+    }
+
+    #[test]
+    fn a_pasted_image_goes_into_an_assets_folder_that_is_there() {
+        let t = TempDir::new();
+        let doc = t.file("a.md", "x");
+        std::fs::create_dir(t.path().join("assets")).unwrap();
+        let r = paste(&doc, PNG);
+        let link = r["link"].as_str().unwrap_or_else(|| panic!("{r}"));
+        assert!(link.starts_with("assets/image-"), "{link}");
+        assert!(t.path().join(link).is_file());
+        assert!(images(t.path()).is_empty());
+        // A file of that name is not a folder to save in.
+        let other = t.file(r"b\b.md", "x");
+        t.file(r"b\assets", "x");
+        assert!(paste(&other, PNG)["link"].as_str().unwrap().starts_with("image-"));
+    }
+
+    #[test]
+    fn an_assets_link_may_not_leave_the_document_folder() {
+        let t = TempDir::new();
+        let doc = t.file(r"doc\a.md", "x");
+        let outside = t.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let assets = t.path().join(r"doc\assets");
+        junction(&assets, &outside);
+        assert_eq!(paste(&doc, PNG)["ok"], false);
+        assert!(images(&outside).is_empty() && images(&t.path().join("doc")).is_empty());
+        // One that stays inside is followed.
+        std::fs::remove_dir(&assets).unwrap();
+        let inside = t.path().join(r"doc\pictures");
+        std::fs::create_dir(&inside).unwrap();
+        junction(&assets, &inside);
+        assert_eq!(paste(&doc, PNG)["ok"], true);
+        assert_eq!(images(&inside).len(), 1);
+        // And so is a document folder that is itself reached through a link.
+        junction(&t.path().join("way"), &t.path().join("doc"));
+        assert_eq!(paste(&t.path().join(r"way\a.md"), PNG)["ok"], true);
+        assert_eq!(images(&inside).len(), 2);
+    }
+
+    /// Runs where symbolic links may be created (Developer Mode, or as administrator).
+    #[test]
+    fn an_assets_link_to_a_share_is_refused() {
+        let t = TempDir::new();
+        let doc = t.file("a.md", "x");
+        // Making the link does not contact the target.
+        if let Err(e) = std::os::windows::fs::symlink_dir(r"\\host.invalid\s", t.path().join("assets")) {
+            assert_eq!(e.raw_os_error(), Some(1314), "{e}");
+            return eprintln!("skipped: symbolic links need Developer Mode or elevation");
+        }
+        assert_eq!(paste(&doc, PNG)["ok"], false);
+        assert!(images(t.path()).is_empty());
+    }
+
+    #[test]
+    fn a_paste_writes_only_images_for_open_documents() {
+        let t = TempDir::new();
+        let doc = t.file("a.md", "x");
+        assert_eq!(save_image(&HashSet::new(), s(&doc), PNG)["ok"], false);
+        // "<svg/>" and plain text, then damaged data.
+        for data in ["PHN2Zy8+", "aGVsbG8=", "", "not base64"] {
+            assert_eq!(paste(&doc, data)["ok"], false, "{data}");
+        }
+        let big = "A".repeat(store::MAX_IMAGE.div_ceil(3) * 4 + 4);
+        assert_eq!(paste(&doc, &big)["error"], "the image is larger than 32 MB");
+        // A document that was never saved or has gone.
+        assert_eq!(paste(&t.path().join("new.md"), PNG)["ok"], false);
+        assert_eq!(t.names(), ["a.md"]);
+    }
+
+    /// Refused from the text of the path alone: nothing is contacted.
+    #[test]
+    fn a_paste_is_refused_for_documents_off_a_drive_letter() {
+        for doc in [r"\\host.invalid\s\a.md", r"\\?\UNC\host.invalid\s\a.md", r"\\?\C:\a.md", "a.md", r"C:\a.md:b"] {
+            assert_eq!(paste(Path::new(doc), PNG)["ok"], false, "{doc}");
+        }
     }
 
     #[test]

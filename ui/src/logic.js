@@ -42,6 +42,24 @@ export function imageMarkdown(p, docPath) {
   return `![${baseName(p).replace(/\.[^.]+$/, '')}](${ref})`;
 }
 
+// The image types a paste saves. The host checks the content again.
+const PASTED_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp']);
+export const MAX_IMAGE = 32 * 1024 * 1024;
+
+// The images to save for a paste. None when there is text to paste, as copying from a spreadsheet or a
+// word processor offers a picture of the text too.
+export function pastedImages(data) {
+  if (!data || data.getData('text/plain')) return [];
+  return [...data.files].filter((f) => PASTED_TYPES.has(f.type));
+}
+
+export function toBase64(bytes) {
+  let s = '';
+  // In pieces: each byte is an argument, and there is a limit to those.
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
 // The link target for `text` if all of it is one web or mail address, else null.
 export function linkUrl(text) {
   const t = text.trim();

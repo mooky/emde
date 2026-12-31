@@ -17,6 +17,7 @@ A small, fast Markdown editor for Windows with live preview. It is a single `emd
 - **Themes:** System, Light and Dark.
 - **Slim title bar** holding the tabs and window buttons, with Windows 11 snap layouts.
 - **Drag and drop** files, folders and images onto the window.
+- **Paste images** (PNG, JPEG, GIF, WebP or BMP, up to 32 MB) into a saved document. Each is saved under a new name in the `assets` folder beside the document if there is one, else beside the document, and linked.
 
 ### Diagram themes
 

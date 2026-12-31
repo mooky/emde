@@ -6,7 +6,7 @@ import { env, refreshFx, revealFx, revealed, sourceMode } from './livepreview.js
 import { previewText } from './preview.js';
 import {
   IMG_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
-  restoreTabs, sessionData, tabScrollStep, tabMouseDown, closeFromStrip, tabCloser, inTurn, tabSettler, openDoc, unsaved, diskAction, holdBehind, BEHIND_DIALOG,
+  restoreTabs, sessionData, MAX_IMAGE, toBase64, tabScrollStep, tabMouseDown, closeFromStrip, tabCloser, inTurn, tabSettler, openDoc, unsaved, diskAction, holdBehind, BEHIND_DIALOG,
 } from './logic.js';
 import { call, onHost, send } from './host.js';
 import { onLinkClick } from './links.js';
@@ -92,7 +92,7 @@ const isDirty = (t) => unsaved(t, docOf(t));
 const DISK_NOTE = { changed: 'Changed on disk', deleted: 'Deleted from disk' };
 
 function makeState(text) {
-  return EditorState.create({ doc: text, extensions: baseExtensions({ onChange, source: S.source }) });
+  return EditorState.create({ doc: text, extensions: baseExtensions({ onChange, source: S.source, onImages: pasteImages }) });
 }
 
 // `fresh` marks a tab given a path where there was no file, until it is saved or takes a file that appears.
@@ -629,6 +629,31 @@ async function handlePaths(paths) {
   }
 }
 
+// Saves pasted images for the active document and inserts links to them.
+async function pasteImages(images) {
+  const t = S.active;
+  if (!t.path || t.fresh || t.disk === 'deleted') {
+    if ((await ask('Save this document first, so that the image can be saved beside it.', ['Save', 'Cancel'])) !== 0) return;
+    if (!(await saveTab(t))) return;
+  }
+  const links = [];
+  let error = '';
+  for (const image of images) {
+    if (image.size > MAX_IMAGE) error = `the image is larger than ${MAX_IMAGE >> 20} MB`;
+    else {
+      const data = toBase64(new Uint8Array(await image.arrayBuffer()));
+      const r = await call('save_image', { doc: t.path, data });
+      if (r.ok) links.push(imageMarkdown(r.link));
+      else error = r.error;
+    }
+  }
+  if (links.length && S.tabs.includes(t)) {
+    activate(t);
+    view.dispatch(view.state.update(view.state.replaceSelection(links.join('\n')), { userEvent: 'input.paste', scrollIntoView: true }));
+  }
+  if (error) await ask(`Could not paste the image: ${error}`, ['OK']);
+}
+
 function insertImage(p) {
   const t = S.active;
   const text = imageMarkdown(p, t?.path);
@@ -790,6 +815,7 @@ function followRenames(prev, list) {
     const to = findRenamed(t, was, now, list, S.tabs.map((x) => x.path));
     if (!to) continue;
     t.path = to;
+    call('read_file', { path: to }); // so that the host knows the new name, for pasting images
     if (t === S.active) env.docDir = dirName(t.path);
     moved = true;
   }
