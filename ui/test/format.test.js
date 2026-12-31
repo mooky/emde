@@ -114,6 +114,27 @@ test('lists toggle, convert and keep nesting', () => {
   check(toggleList(false), '* * ^*', '* * ^*');
 });
 
+test('a list shortcut takes a wrapped item as one item', () => {
+  check(toggleList(false), '«- two\n  more\n- three»', '«two\n  more\nthree»');
+  check(toggleList(true), '«- two\n  more\n- three»', '«1. two\n   more\n2. three»');
+  check(toggleList(false), '«1. two\n   more\n2. three»', '«- two\n  more\n- three»');
+  check(toggleList(true), '«- a\n\n  second\n- b»', '«1. a\n\n   second\n2. b»');
+});
+
+test('a list shortcut leaves an underlined heading alone', () => {
+  for (const s of ['Ti^tle\n===', 'Ti^tle\n---']) check(toggleList(false), s, s);
+});
+
+test('inline code leaves a selection that cuts into code alone', () => {
+  for (const s of ['«a `b»` c', 'a `«b` c»']) check(toggleInlineCode, s, s);
+});
+
+test('a new link after "!" does not become an image', () => {
+  check((view) => pasteUrl(view, 'https://example.com'), 'Wow!«x»', 'Wow\\![x](https://example.com)^');
+  check(toggleLink, 'Wow!«x»', 'Wow\\![x](^)');
+  check(toggleLink, 'Wow\\!«x»', 'Wow\\![x](^)');
+});
+
 test('multiple selections are each formatted', () => {
   toggles(toggleLink, '«a» and «b»', '[a](^) and [b](^)');
   toggles(toggleInlineCode, '«a» and «b»', '`«a»` and `«b»`');

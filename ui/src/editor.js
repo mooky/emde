@@ -148,11 +148,18 @@ export function toggleLink(view) {
     const { from, to } = trimmed(state, r.from, r.to);
     const text = state.sliceDoc(from, to);
     const url = linkUrl(text);
-    if (url) return { changes: { from, to, insert: `[](${url})` }, range: EditorSelection.cursor(from + 1) };
+    const bang = escapeBang(state, from);
+    if (url) return { changes: [...bang, { from, to, insert: `[](${url})` }], range: EditorSelection.cursor(from + bang.length + 1) };
     if (from === to || !linkable(state, from, to)) return { range: r };
     const label = `[${escapeLabel(text)}](`;
-    return { changes: { from, to, insert: `${label})` }, range: EditorSelection.cursor(from + label.length) };
+    return { changes: [...bang, { from, to, insert: `${label})` }], range: EditorSelection.cursor(from + bang.length + label.length) };
   }));
+}
+
+// A "!" just before a new link would make it an image, so it gets escaped.
+function escapeBang(state, pos) {
+  const line = state.doc.lineAt(pos);
+  return /(?<!\\)(\\\\)*!$/.test(line.text.slice(0, pos - line.from)) ? [{ from: pos - 1, insert: '\\' }] : [];
 }
 
 // A URL pasted over selected text links that text. False leaves the paste to the editor.
@@ -167,7 +174,8 @@ export function pasteUrl(view, pasted) {
   return apply(view, state.changeByRange(() => {
     const { from, to } = ranges[i++];
     const insert = `[${escapeLabel(state.sliceDoc(from, to))}](${url})`;
-    return { changes: { from, to, insert }, range: EditorSelection.cursor(from + insert.length) };
+    const bang = escapeBang(state, from);
+    return { changes: [...bang, { from, to, insert }], range: EditorSelection.cursor(from + bang.length + insert.length) };
   }), 'input.paste');
 }
 
@@ -217,6 +225,9 @@ export function toggleInlineCode(view) {
     if (!segs.length) return { range: r };
     const nodes = segs.map((s) => holding(state, s, 'InlineCode'));
     if (nodes.every(Boolean)) return edit(state, r, nodes.flatMap((n) => unwrapCode(state, n)));
+    // With one end inside inline code, new backticks would pair up with the old ones.
+    const cuts = (pos) => !!around(state, pos, 1, (n) => n.name === 'InlineCode' && n.from < pos);
+    if (cuts(r.from) || cuts(r.to)) return { range: r };
     const set = state.changes(segs.flatMap((s, i) => (nodes[i] ? [] : wrapCode(state, s))));
     const from = set.mapPos(segs[0].from, 1);
     const to = set.mapPos(segs.at(-1).to, -1);
@@ -226,6 +237,8 @@ export function toggleInlineCode(view) {
 
 // The lines the selections touch that can take a heading or list marker.
 function markerLines(state) {
+  // Parse that far in one go. Extending the tree a line at a time takes minutes on a long document.
+  ensureSyntaxTree(state, Math.min(state.doc.length, state.doc.lineAt(state.selection.ranges.at(-1).to).to + 1), 5000);
   const numbers = new Set();
   for (const r of state.selection.ranges) {
     const first = state.doc.lineAt(r.from).number;
@@ -276,8 +289,12 @@ export const toggleHeading = (level) => (view) => {
 };
 
 export const toggleList = (ordered) => (view) => {
-  const lines = markerLines(view.state);
-  const off = lines.every((l) => l.marker && /\d/.test(l.marker) === ordered);
+  // A marker on an underlined heading would leave its underline behind.
+  const lines = markerLines(view.state).filter((l) => l.marker || !l.setext);
+  // A further line of a wrapped or long list item is part of that item, not a new one.
+  const continues = (l) =>
+    lines.length > 1 && !l.marker && !!around(view.state, l.line.from + l.quote.length + l.indent.length, 1, (n) => n.name === 'ListItem' && n.from < l.line.from);
+  const off = lines.every((l) => continues(l) || (l.marker && /\d/.test(l.marker) === ordered));
   const changes = [];
   // The items around the current line, so that nested ones stay nested when a marker changes width.
   let stack = [];
@@ -286,6 +303,14 @@ export const toggleList = (ordered) => (view) => {
     const { line, quote, indent, marker, task } = l;
     for (let n = previous + 1; previous && n < line.number; n++) if (view.state.doc.line(n).text.trim()) stack = [];
     previous = line.number;
+    if (continues(l)) {
+      // Its indent follows the item's marker, so that a second paragraph stays inside.
+      const item = stack.findLast((s) => indent.length >= s.content);
+      const to = item ? item.newContent + indent.length - item.content : indent.length;
+      const from = line.from + quote.length;
+      if (!off && to !== indent.length) changes.push({ from, to: from + indent.length, insert: ' '.repeat(to) });
+      continue;
+    }
     let sibling;
     while (stack.length && indent.length < stack.at(-1).content) sibling = stack.pop();
     const parent = stack.at(-1);
