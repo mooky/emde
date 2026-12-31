@@ -2,6 +2,7 @@
 
 mod assoc;
 mod chrome;
+mod fileops;
 mod host;
 mod nav;
 mod session_end;

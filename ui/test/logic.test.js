@@ -6,7 +6,7 @@ import {
   IMG_RE, MD_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
   restoreTabs, sessionData, tabIsDirty, tabScrollStep,
   MAX_RECENT, addRecent, dropRecent, readRecent, quickItems, filterQuick, locate,
-  closeFromStrip, holdBehind, BEHIND_DIALOG, tabCloser, tabMouseDown, inTurn, tabSettler, openDoc, diskAction, unsaved,
+  movedPath, holdTurns, closeFromStrip, holdBehind, BEHIND_DIALOG, tabCloser, tabMouseDown, inTurn, tabSettler, openDoc, diskAction, unsaved,
 } from '../src/logic.js';
 
 test('path helpers', () => {
@@ -602,4 +602,39 @@ test('a missing entry is told apart from one that cannot be reached', async () =
   assert.equal(await at({ exists: true, isDir: true }), 'folder');
   assert.equal(await at({ exists: false }, true), 'missing');
   assert.equal(await at({ exists: false }, false), 'unavailable');
+});
+
+test('a rename is followed by the path and everything below it, and by nothing else', () => {
+  assert.equal(movedPath('C:\\f\\a.md', 'C:\\f\\a.md', 'C:\\f\\b.md'), 'C:\\f\\b.md');
+  // A change of case only, and a path spelled another way.
+  assert.equal(movedPath('c:/F/a.md', 'C:\\f\\A.md', 'C:\\f\\A.md'), 'C:\\f\\A.md');
+  assert.equal(movedPath('C:\\f\\sub\\deep\\a.md', 'C:\\f\\sub', 'C:\\f\\new'), 'C:\\f\\new\\deep\\a.md');
+  assert.equal(movedPath('D:\\\\sub\\a.md', 'D:\\sub', 'D:\\x'), 'D:\\x\\a.md');
+  assert.equal(movedPath('C:\\f\\subway\\a.md', 'C:\\f\\sub', 'C:\\f\\new'), null);
+  assert.equal(movedPath('C:\\f', 'C:\\f\\sub', 'C:\\f\\new'), null);
+});
+
+test('a held tab neither saves nor is checked until the rename or delete is over', async () => {
+  const turn = inTurn((t, job) => job(t));
+  const [a, b] = [{ path: 'old' }, { path: 'other' }];
+  const log = [];
+  let finishSave;
+  turn(a, () => new Promise((r) => (finishSave = r)).then(() => log.push(`saved ${a.path}`)));
+  const held = holdTurns(turn, [a, b], async () => {
+    log.push('renaming');
+    await null;
+    a.path = 'new';
+    return 'done';
+  });
+  // Asked for while the rename is pending: it must see the new path.
+  const later = turn(a, () => log.push(`saved ${a.path}`));
+  await new Promise(setImmediate);
+  assert.deepEqual(log, []);
+  finishSave();
+  assert.equal(await held, 'done');
+  await later;
+  assert.deepEqual(log, ['saved old', 'renaming', 'saved new']);
+  // A failure releases the tabs too.
+  await assert.rejects(holdTurns(turn, [a], () => Promise.reject(new Error('no'))));
+  assert.equal(await turn(a, () => 'free'), 'free');
 });

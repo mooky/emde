@@ -6,7 +6,7 @@ import { env, refreshFx, revealFx, revealed, sourceMode } from './livepreview.js
 import { previewText } from './preview.js';
 import {
   IMG_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
-  restoreTabs, sessionData, addRecent, dropRecent, readRecent, quickItems, filterQuick, locate, MAX_IMAGE, toBase64, tabScrollStep, tabMouseDown, closeFromStrip, tabCloser, inTurn, tabSettler, openDoc, unsaved, diskAction, holdBehind, BEHIND_DIALOG,
+  restoreTabs, sessionData, movedPath, holdTurns, addRecent, dropRecent, readRecent, quickItems, filterQuick, locate, MAX_IMAGE, toBase64, tabScrollStep, tabMouseDown, closeFromStrip, tabCloser, inTurn, tabSettler, openDoc, unsaved, diskAction, holdBehind, BEHIND_DIALOG,
 } from './logic.js';
 import { call, onHost, send } from './host.js';
 import { onLinkClick } from './links.js';
@@ -50,7 +50,9 @@ let view;
 
 /* ---------- modal ---------- */
 let dismiss; // answers the open dialog as cancelled
-function ask(text, buttons) {
+// `field` adds a text box holding `field.value`, which is updated with what was typed. `field.select`
+// is how much of it starts out selected.
+function ask(text, buttons, field) {
   dismiss?.();
   closeQuick(false);
   return new Promise((resolve) => {
@@ -58,9 +60,24 @@ function ask(text, buttons) {
     m.textContent = '';
     const box = el('div', 'box');
     box.append(el('p', null, text));
+    let input;
+    if (field) {
+      input = el('input');
+      input.type = 'text';
+      input.value = field.value;
+      input.spellcheck = false;
+      input.setAttribute('aria-label', text);
+      input.onkeydown = (e) => {
+        if (e.key !== 'Enter' || e.isComposing) return;
+        e.preventDefault();
+        done(0);
+      };
+      box.append(input);
+    }
     const row = el('div', 'row');
     const release = holdBehind(BEHIND_DIALOG.map($));
     const done = (i) => {
+      if (input) field.value = input.value;
       dismiss = null;
       m.hidden = true;
       release(); // before the editor is focused
@@ -84,7 +101,10 @@ function ask(text, buttons) {
     m.append(box);
     m.hidden = false;
     window.addEventListener('keydown', onKey, true);
-    row.firstChild.focus();
+    if (input) {
+      input.focus();
+      input.setSelectionRange(0, field.select ?? input.value.length);
+    } else row.firstChild.focus();
     dismiss = () => done(-1);
   });
 }
@@ -775,6 +795,21 @@ function setDiagramTheme(diagrams) {
   view.dispatch({ effects: refreshFx.of(null) });
 }
 
+// Arrow keys, Home and End in a popover menu.
+function menuKeys(menu) {
+  menu.onkeydown = (e) => {
+    const items = [...menu.querySelectorAll('button:not([hidden])')];
+    const i = items.indexOf(document.activeElement);
+    const n = items.length;
+    const to = { ArrowDown: (i + 1) % n, ArrowUp: (i + n - 1) % n, Home: 0, End: n - 1 }[e.key];
+    if (e.key === 'Tab') menu.hidePopover();
+    else if (to !== undefined) {
+      e.preventDefault();
+      items[to].focus();
+    }
+  };
+}
+
 // The popover gives Esc, outside-click dismissal and focus return; this adds the menu behaviour.
 function initThemeMenu() {
   const menu = $('theme');
@@ -793,16 +828,156 @@ function initThemeMenu() {
       menu.hidePopover();
     };
   }
-  menu.onkeydown = (e) => {
-    const i = items.indexOf(document.activeElement);
-    const n = items.length;
-    const to = { ArrowDown: (i + 1) % n, ArrowUp: (i + n - 1) % n, Home: 0, End: n - 1 }[e.key];
-    if (e.key === 'Tab') menu.hidePopover();
-    else if (to !== undefined) {
-      e.preventDefault();
-      items[to].focus();
-    }
+  menuKeys(menu);
+}
+
+/* ---------- file actions ---------- */
+let menuAt = null; // what the open file menu acts on
+
+// The file or folder at `node` in the sidebar. Empty space, and the folder's own name, stand for the open folder.
+function fileTarget(node) {
+  if (!S.folder || !node.closest?.('#files, #articles')) return null;
+  const row = node.closest('[data-path]');
+  if (row) return { path: row.dataset.path, dir: row.classList.contains('dir'), root: false, from: row };
+  return { path: S.folder, dir: true, root: true, from: node };
+}
+
+function showFileMenu(at, x, y) {
+  const menu = $('file-menu');
+  menuAt = at;
+  for (const b of menu.querySelectorAll('[data-own]')) b.hidden = at.root;
+  menu.hidePopover();
+  menu.showPopover();
+  const r = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(4, Math.min(x, innerWidth - r.width - 4))}px`;
+  menu.style.top = `${Math.max(4, Math.min(y, innerHeight - r.height - 4))}px`;
+  menu.querySelector('button:not([hidden])').focus();
+}
+
+function initFileActions() {
+  const side = $('sidebar');
+  const below = (at) => {
+    const r = at.from.getBoundingClientRect();
+    showFileMenu(at, r.left + 16, r.bottom);
   };
+  side.addEventListener('contextmenu', (e) => {
+    const at = fileTarget(e.target);
+    if (!at) return;
+    e.preventDefault();
+    showFileMenu(at, e.clientX, e.clientY);
+  });
+  side.addEventListener('keydown', (e) => {
+    const at = fileTarget(e.target);
+    if (!at || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) below(at);
+    else if (e.key === 'F2' && !at.root) fileAction('rename', at);
+    else if (e.key === 'Delete' && !at.root && !e.repeat) fileAction('delete', at);
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  const menu = $('file-menu');
+  menuKeys(menu);
+  menu.oncontextmenu = (e) => e.preventDefault();
+  for (const b of menu.querySelectorAll('button')) {
+    b.onclick = () => {
+      menu.hidePopover();
+      fileAction(b.dataset.act, menuAt);
+    };
+  }
+}
+
+// Asks for a name until `run` takes it or the user cancels. Returns what `run` did, or null.
+async function askName(title, value, run, select) {
+  let error = '';
+  for (;;) {
+    const field = { value, select };
+    if ((await ask(error ? `${title}\n${error}` : title, ['OK', 'Cancel'], field)) !== 0) return null;
+    value = field.value;
+    select = undefined;
+    const r = await run(value);
+    if (r.ok) return r;
+    error = `Not done: ${r.error}.`;
+  }
+}
+
+const sideRows = () => [...$(S.sideMode).querySelectorAll('.row')];
+const tabsUnder = (path) => S.tabs.filter((t) => t.path && movedPath(t.path, path, '') !== null);
+
+// Puts the keyboard back in the sidebar, on `path` or else on the row now at `index`.
+function focusRow(path, index = 0) {
+  const rows = sideRows();
+  (rows.find((r) => r.dataset.path === path) || rows[Math.min(index, rows.length - 1)])?.focus();
+}
+
+async function fileAction(act, at) {
+  const { path } = at;
+  const name = baseName(path);
+  const index = Math.max(0, sideRows().indexOf(at.from));
+  const back = () => focusRow(path, index);
+  if (act === 'reveal') {
+    const r = await call('fs_reveal', { path });
+    if (!r.ok) report(`Could not show ${name}: ${r.error}.`);
+  } else if (act === 'new-file' || act === 'new-folder') {
+    const folder = act === 'new-folder';
+    const dir = at.dir ? path : dirName(path);
+    const title = `Name of the new ${folder ? 'folder' : 'file'} in ${baseName(dir) || dir}`;
+    const r = await askName(title, '', (n) => call('fs_new', { dir, name: n, folder }));
+    if (!r) return back();
+    if (dir !== S.folder) S.expanded.add(dir);
+    scheduleSession();
+    await refreshFolder();
+    if (folder) focusRow(r.path, index);
+    else await openPath(r.path);
+  } else if (act === 'rename') {
+    const stem = at.dir ? name.length : name.replace(/(?!^)\.[^.]*$/, '').length;
+    const rename = (to) =>
+      holdTurns(inTab, tabsUnder(path), async () => {
+        const r = await call('fs_rename', { path, name: to });
+        if (r.ok) followMove(path, r.path);
+        return r;
+      });
+    const r = await askName(`Rename ${name}`, name, rename, stem);
+    if (!r) return back();
+    await refreshFolder();
+    focusRow(r.path, index);
+  } else if (act === 'delete') {
+    const what = at.dir ? `the folder ${name} and everything in it` : name;
+    const kept = tabsUnder(path).some(isDirty) ? '\nUnsaved text stays open in its tab.' : '';
+    if ((await ask(`Move ${what} to the Recycle Bin?${kept}`, ['Move to Recycle Bin', 'Cancel'])) !== 0) return back();
+    const r = await holdTurns(inTab, tabsUnder(path), async () => {
+      const r = await call('fs_delete', { path });
+      // Marked before any save of theirs can run: each tab may now hold the only copy.
+      if (r.ok) for (const t of tabsUnder(path)) if (!t.fresh) setDisk(t, 'deleted');
+      return r;
+    });
+    if (!r.ok) {
+      tabsUnder(path).forEach(checkTab);
+      report(`Could not delete ${name}: ${r.error}.`);
+    }
+    await refreshFolder();
+    if (r.ok) focusRow(null, index);
+  }
+}
+
+// Points everything that named `from`, or something inside it, at `to`.
+function followMove(from, to) {
+  const moved = (p) => movedPath(p, from, to);
+  for (const t of S.tabs) {
+    const p = t.path && moved(t.path);
+    if (!p) continue;
+    t.path = p;
+    call('read_file', { path: p }); // so that the host knows the new name, for pasting images
+  }
+  S.unread = S.unread.map((x) => ({ ...x, path: (x.path && moved(x.path)) || x.path }));
+  S.recent = readRecent(S.recent.map((r) => ({ ...r, path: moved(r.path) || r.path })));
+  S.expanded = new Set([...S.expanded].map((p) => moved(p) || p));
+  if (S.active?.path) env.docDir = dirName(S.active.path);
+  view.dispatch({ effects: refreshFx.of(null) });
+  renderTabs();
+  updateTitle();
+  updateStatus();
+  saveSession(); // at once: the saved paths are wrong until then
 }
 
 /* ---------- folder contents ---------- */
@@ -930,6 +1105,7 @@ function buildArticles() {
       const t = open.get(normPath(f.path));
       const r = card(f.title, t ? headOf(t) : f.head, on, () => openPath(f.path), f.path);
       r.title = f.path;
+      r.dataset.path = f.path;
       if (S.sort === 'modified') r.firstChild.append(el('span', 'date', shortDate(f.mtime)));
       if (on) current = r;
     }
@@ -975,6 +1151,7 @@ async function renderDir(container, dir, depth) {
     const full = dir + '\\' + name;
     const row = pressable(el('div', 'row dir'));
     row.dataset.key = full;
+    row.dataset.path = full;
     row.style.paddingLeft = 8 + depth * 14 + 'px';
     const open = S.expanded.has(full);
     row.append(el('span', 'chev', open ? '▾' : '▸'), el('span', null, name));
@@ -1064,7 +1241,7 @@ function remember(path, dir = false) {
 }
 
 function openQuick() {
-  if ($('theme').matches(':popover-open')) $('theme').hidePopover();
+  for (const id of ['theme', 'file-menu']) $(id).hidePopover();
   quick = { items: [], shown: [], at: 0, back: document.activeElement, release: holdBehind(BEHIND_DIALOG.map($)) };
   $('quick-input').value = '';
   $('quick').hidden = false;
@@ -1299,6 +1476,7 @@ async function init() {
   $('new-tab').onmousedown = (e) => e.preventDefault(); // keep the editor focused
   $('new-tab').onclick = () => newTab();
   initThemeMenu();
+  initFileActions();
   initQuick();
 
   const startup = await call('startup');
