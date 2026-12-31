@@ -95,9 +95,10 @@ function makeState(text) {
   return EditorState.create({ doc: text, extensions: baseExtensions({ onChange, source: S.source }) });
 }
 
-function makeTab({ id, path = null, text = '', eol = '\n', bom = false, mtime = 0 }) {
+// `fresh` marks a tab given a path where there was no file, until it is saved or takes a file that appears.
+function makeTab({ id, path = null, text = '', eol = '\n', bom = false, mtime = 0, fresh = false }) {
   const state = makeState(text);
-  return { id: id || uid(), path, eol, bom, mtime, state, savedDoc: state.doc, dirty: false, disk: null, scroll: 0, recTimer: 0, autoTimer: 0 };
+  return { id: id || uid(), path, eol, bom, mtime, fresh, state, savedDoc: state.doc, dirty: false, disk: null, scroll: 0, recTimer: 0, autoTimer: 0 };
 }
 
 function tabTitle(t) {
@@ -306,7 +307,7 @@ function updateTitle() {
 let wordTimer = 0;
 function updateStatus() {
   const t = S.active;
-  $('st-path').textContent = t ? t.path || 'Untitled (not saved)' : '';
+  $('st-path').textContent = !t ? '' : !t.path ? 'Untitled (not saved)' : t.fresh ? `${t.path} (new, not saved)` : t.path;
   clearTimeout(wordTimer);
   wordTimer = setTimeout(() => {
     const txt = view.state.doc.toString();
@@ -352,7 +353,7 @@ const checkExternal = () => Promise.all(S.tabs.map(checkTab));
 const settleTab = tabSettler({
   save: saveTab,
   isDirty,
-  autosaves: (t) => t.path && S.autosave && !t.disk,
+  autosaves: (t) => t.path && S.autosave && !t.disk && !t.fresh,
   ask: (t) => {
     const name = tabTitle(t);
     const text = t.disk === 'deleted' ? `${name} was deleted from disk. Save it again before closing?` : `Save changes to ${name}?`;
@@ -405,13 +406,15 @@ function writeRecovery(t) {
 
 function autosaveSoon(t) {
   clearTimeout(t.autoTimer);
-  if (t.dirty && t.path && S.autosave) t.autoTimer = setTimeout(() => saveTab(t, { auto: true }), 1500);
+  // Autosave never creates a file: a new one waits for the user's own save.
+  if (t.dirty && t.path && S.autosave && !t.fresh) t.autoTimer = setTimeout(() => saveTab(t, { auto: true }), 1500);
 }
 
 /* ---------- save / open ---------- */
 // `seen` is the disk state the user was told of before choosing to save.
 async function writeTab(t, { as = false, auto = false, seen = null, tries = 0 } = {}) {
   if (!S.tabs.includes(t)) return true; // closed while this save waited: ask nothing
+  if (auto && t.fresh) return false;
   let path = t.path;
   // The mtime the file must still have (0: there must be none). Null after the save dialog, which asks itself.
   let expect = null;
@@ -431,7 +434,8 @@ async function writeTab(t, { as = false, auto = false, seen = null, tries = 0 } 
     } else if (t.disk) {
       if (auto) return false;
       const { mtime } = await call('stat', { path });
-      const r = await ask(`${baseName(path)} changed on disk since it was opened.`, ['Overwrite', 'Reload from disk', 'Cancel']);
+      const what = t.fresh ? 'was created on disk after this tab was opened' : 'changed on disk since it was opened';
+      const r = await ask(`${baseName(path)} ${what}.`, ['Overwrite', 'Reload from disk', 'Cancel']);
       if (r === 1) return reloadTab(t);
       if (r !== 0) return false;
       expect = mtime;
@@ -450,6 +454,7 @@ async function writeTab(t, { as = false, auto = false, seen = null, tries = 0 } 
   t.path = path;
   t.mtime = r.mtime;
   t.disk = null;
+  t.fresh = false;
   t.savedDoc = doc;
   t.dirty = isDirty(t);
   if (t === S.active) env.docDir = dirName(path);
@@ -486,12 +491,14 @@ async function syncDisk(t) {
   const current = () => S.tabs.includes(t) && t.path === path;
   const st = await call('stat', { path });
   if (!current()) return;
-  if (!st.exists) return setDisk(t, 'deleted');
+  // A file that was never there is not a deleted one.
+  const gone = () => setDisk(t, t.fresh ? null : 'deleted');
+  if (!st.exists) return gone();
   if (st.mtime === t.mtime && !t.disk) return;
   const r = await call('read_file', { path });
   if (!current()) return;
   if (!r.ok) {
-    if (r.missing) return setDisk(t, 'deleted');
+    if (r.missing) return gone();
     // No longer text emde can read: say so once.
     if (r.refused && t.disk !== 'changed') openFailed(path, r.error);
     // The tab still holds the only copy of the deleted file's text.
@@ -510,6 +517,10 @@ async function syncDisk(t) {
   t.mtime = r.mtime;
   t.bom = r.bom;
   t.eol = r.text.includes('\r\n') ? '\r\n' : '\n';
+  if (t.fresh) {
+    t.fresh = false;
+    updateStatus();
+  }
   const dirty = t.dirty;
   if (t.disk) setDisk(t, null);
   else if ((t.dirty = isDirty(t)) !== dirty) {
@@ -535,6 +546,7 @@ function applyDisk(t, r) {
   t.eol = r.text.includes('\r\n') ? '\r\n' : '\n';
   t.bom = r.bom;
   t.mtime = r.mtime;
+  t.fresh = false;
   t.savedDoc = st.doc;
   t.dirty = false;
   t.disk = null;
@@ -562,22 +574,21 @@ async function reloadTab(t) {
   return true;
 }
 
-async function openPath(path, { quiet = false } = {}) {
+// The tab already open on `path`, brought to the front.
+function showOpen(path) {
   const key = normPath(path);
   const ex = S.tabs.find((t) => t.path && normPath(t.path) === key);
-  if (ex) {
-    activate(ex);
-    return ex;
-  }
-  const r = await call('read_file', { path });
-  if (!r.ok) {
-    if (!quiet) openFailed(path, r.error);
-    return null;
-  }
+  if (!ex) return null;
+  activate(ex);
+  // Its file may have appeared since, with nothing else to say so.
+  if (ex.fresh) checkTab(ex);
+  return ex;
+}
+
+// Adds a tab for a path, in place of an untouched Untitled tab if that is all there is.
+function addPathTab(t) {
   const only = S.tabs.length === 1 ? S.tabs[0] : null;
   const reuse = only && !only.path && !isDirty(only) ? only : null;
-  const t = makeTab({ path, text: r.text, eol: r.text.includes('\r\n') ? '\r\n' : '\n', bom: r.bom, mtime: r.mtime });
-  t.state = t.state.update({ selection: { anchor: openCaret(t.state.doc, 0) } }).state;
   S.tabs.push(t);
   if (reuse) {
     S.tabs.splice(S.tabs.indexOf(reuse), 1);
@@ -587,11 +598,32 @@ async function openPath(path, { quiet = false } = {}) {
   return t;
 }
 
+async function openPath(path, { quiet = false } = {}) {
+  const ex = showOpen(path);
+  if (ex) return ex;
+  const r = await call('read_file', { path });
+  if (!r.ok) {
+    if (!quiet) openFailed(path, r.error);
+    return null;
+  }
+  const t = makeTab({ path, text: r.text, eol: r.text.includes('\r\n') ? '\r\n' : '\n', bom: r.bom, mtime: r.mtime });
+  t.state = t.state.update({ selection: { anchor: openCaret(t.state.doc, 0) } }).state;
+  return addPathTab(t);
+}
+
+// A path from the command line with nothing there: a tab for it, and no file until it is saved.
+async function openNew(path) {
+  if (showOpen(path)) return;
+  const error = IMG_RE.test(path) ? 'there is no such file' : (await call('new_file', { path })).error;
+  if (error) openFailed(path.replace(/[\\/]+$/, ''), error);
+  else if (!showOpen(path)) addPathTab(makeTab({ path, fresh: true }));
+}
+
 async function handlePaths(paths) {
   for (const p of paths) {
     const st = await call('stat', { path: p });
-    if (!st.exists) continue;
-    if (st.isDir) await setFolder(p);
+    if (!st.exists) await openNew(p);
+    else if (st.isDir) await setFolder(p);
     else if (IMG_RE.test(p)) insertImage(p);
     else await openPath(p);
   }
@@ -1021,7 +1053,7 @@ async function flushAll() {
   await Promise.all(
     S.tabs.map(async (t) => {
       const path = t.path;
-      if (path && !(await call('stat', { path })).exists && t.path === path) setDisk(t, 'deleted');
+      if (path && !(await call('stat', { path })).exists && t.path === path && !t.fresh) setDisk(t, 'deleted');
     }),
   );
 }
