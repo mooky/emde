@@ -57,6 +57,10 @@ export function imageMarkdown(p, docPath) {
 const PASTED_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp']);
 export const MAX_IMAGE = 32 * 1024 * 1024;
 
+// What the view menu can draw all diagrams in, and the one a saved choice stands for.
+export const DIAGRAM_THEMES = ['flat', 'hand', 'default'];
+export const diagramTheme = (saved) => (DIAGRAM_THEMES.includes(saved) ? saved : 'flat');
+
 // The images to save for a paste. None when there is text to paste, as copying from a spreadsheet or a
 // word processor offers a picture of the text too.
 export function pastedImages(data) {

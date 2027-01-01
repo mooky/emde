@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { EditorState, Text } from '@codemirror/state';
 import {
-  IMG_RE, MD_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
+  DIAGRAM_THEMES, diagramTheme, IMG_RE, MD_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, linkedFile, normPath, openCaret,
   restoreTabs, sessionData, tabIsDirty, tabScrollStep,
   MAX_RECENT, addRecent, dropRecent, readRecent, moveRecent, slowNotes, quickItems, filterQuick, locate,
   searchRunner, searchNote, matchRange, movedPath, holdTurns, closeFromStrip, holdBehind, BEHIND_DIALOG, tabCloser, tabMouseDown, inTurn, tabSettler, openDoc, diskAction, unsaved,
@@ -781,4 +781,11 @@ test('a job is noted only while it is slow', async (t) => {
   jobs.a.reject(new Error('no'));
   await assert.rejects(a, /no/);
   assert.deepEqual(shown, ['a', 'b', 'a', '']);
+});
+
+test('diagrams are flat until another theme is chosen, and a choice is kept', () => {
+  for (const saved of [undefined, null, '', 'forest']) assert.equal(diagramTheme(saved), 'flat');
+  for (const saved of ['flat', 'hand', 'default']) assert.equal(diagramTheme(saved), saved);
+  const menu = readFileSync(new URL('../src/index.html', import.meta.url), 'utf8');
+  assert.deepEqual([...menu.matchAll(/data-diagrams="(\w+)"/g)].map((m) => m[1]), DIAGRAM_THEMES);
 });

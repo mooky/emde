@@ -811,8 +811,8 @@ fn is_external_url(u: &str) -> bool {
 }
 
 /// A rendered diagram. `card` is the theme's background color, set only when the diagram names
-/// its own `theme` or `themeVariables`; the UI then keeps those colors. `sketch` asks the UI to
-/// redraw it by hand.
+/// its own `theme` or `themeVariables`, or is drawn in Mermaid's default theme; the UI then keeps
+/// those colors. `sketch` asks the UI to redraw it by hand.
 struct Diagram {
     svg: String,
     card: Option<String>,
@@ -829,6 +829,17 @@ fn mermaid_config(dark: bool) -> Value {
         // HTML labels would let a document put remote images in the SVG.
         "secure": ["htmlLabels"],
     })
+}
+
+/// Mermaid's `default` theme as it comes: its own colors, shapes and font, not the newer look
+/// some diagram types default to.
+fn stock_config() -> Value {
+    let mut cfg = mermaid_config(false);
+    cfg["look"] = json!("classic");
+    if let Some(c) = cfg.as_object_mut() {
+        c.remove("fontFamily");
+    }
+    cfg
 }
 
 /// Black ink on white paper, or the reverse, for every color a diagram can use. The greys keep
@@ -1131,9 +1142,11 @@ fn plain_labels(svg: &str) -> String {
     out
 }
 
-/// `hand` is the app's diagram theme. A diagram's own theme or look wins over it.
-fn render_mermaid(src: &str, dark: bool, hand: bool) -> Result<Diagram, String> {
+/// `theme` is the app's diagram theme: `flat`, `hand` or `default`. A diagram's own theme or look
+/// wins over it.
+fn render_mermaid(src: &str, dark: bool, theme: &str) -> Result<Diagram, String> {
     let src = src.to_string();
+    let (hand, default) = (theme == "hand", theme == "default");
     std::panic::catch_unwind(move || {
         // What the diagram itself asks for. A source that does not parse fails in the renderer below.
         let meta = mermaid_engine(mermaid_config(false)).parse_metadata_sync(&src).ok();
@@ -1149,11 +1162,11 @@ fn render_mermaid(src: &str, dark: bool, hand: bool) -> Result<Diagram, String> 
         let card = meta.filter(|_| themed).map(|m| {
             m.effective_config.as_config().get_str("themeVariables.background").unwrap_or("white").to_string()
         });
-        let sketch = !themed
-            && match authored.and_then(|a| a["look"].as_str()) {
-                Some(look) => look == "handDrawn" || look == "sketch",
-                None => hand,
-            };
+        let look = authored.and_then(|a| a["look"].as_str());
+        let sketch = !themed && look.map_or(hand, |look| look == "handDrawn" || look == "sketch");
+        // On white in both app modes, like any diagram that keeps its theme's colors.
+        let stock = default && !themed && look.is_none();
+        let card = card.or_else(|| stock.then(|| "white".to_string()));
         let cfg = if themed {
             // A themed diagram starts from the light theme, so it looks the same in both app modes.
             mermaid_config(false)
@@ -1163,6 +1176,8 @@ fn render_mermaid(src: &str, dark: bool, hand: bool) -> Result<Diagram, String> 
             let mut cfg = mermaid_config(dark);
             cfg["secure"] = json!(["htmlLabels", "look"]);
             cfg
+        } else if stock {
+            stock_config()
         } else {
             let mut cfg = mermaid_config(dark);
             cfg["theme"] = json!("base");
@@ -1326,7 +1341,7 @@ impl Host {
                 }
                 "mermaid" => {
                     let flag = |k: &str| msg[k].as_bool().unwrap_or(false);
-                    match render_mermaid(&s("src"), flag("dark"), flag("hand")) {
+                    match render_mermaid(&s("src"), flag("dark"), &s("theme")) {
                         Ok(d) => json!({ "ok": true, "svg": d.svg, "card": d.card, "sketch": d.sketch }),
                         Err(e) => json!({ "ok": false, "error": e }),
                     }
@@ -2102,21 +2117,24 @@ mod tests {
 
     #[test]
     fn mermaid_renders_svg_or_reports_an_error() {
-        assert!(render_mermaid("flowchart TD\n  A-->B", false, false).unwrap().svg.contains("<svg"));
-        assert!(render_mermaid("this is not a diagram", true, false).is_err());
+        assert!(render_mermaid("flowchart TD\n  A-->B", false, "flat").unwrap().svg.contains("<svg"));
+        assert!(render_mermaid("this is not a diagram", true, "flat").is_err());
     }
 
     #[test]
     fn a_diagram_that_names_a_theme_gets_that_themes_background() {
         let card = |head: &str| {
             let src = format!("{head}\nflowchart TD\n  A-->B");
-            let (light, dark) = (render_mermaid(&src, false, false).unwrap(), render_mermaid(&src, true, false).unwrap());
+            let (light, dark) = (render_mermaid(&src, false, "flat").unwrap(), render_mermaid(&src, true, "flat").unwrap());
             assert_eq!(light.card, dark.card, "{head}");
             if light.card.is_some() {
                 assert_eq!(light.svg, dark.svg, "{head}");
                 // The app's diagram theme does not touch a diagram that names its own colors.
-                let hand = render_mermaid(&src, true, true).unwrap();
-                assert!(!hand.sketch && !light.sketch && hand.svg == light.svg, "{head}");
+                for theme in ["hand", "default"] {
+                    let d = render_mermaid(&src, true, theme).unwrap();
+                    assert!(!d.sketch && d.card == light.card && d.svg == light.svg, "{head} {theme}");
+                }
+                assert!(!light.sketch, "{head}");
             }
             light.card
         };
@@ -2133,16 +2151,16 @@ mod tests {
     #[test]
     fn a_diagram_is_flat_unless_it_or_the_app_asks_for_hand_drawn() {
         let flow = "flowchart TD\n  A-->B";
-        let render = |head: &str, hand| render_mermaid(&format!("{head}\n{flow}"), false, hand).unwrap();
-        assert!(!render("", false).sketch);
-        assert!(render("", true).sketch);
-        assert!(!render("%%{init: {'look': 'classic'}}%%", true).sketch);
+        let render = |head: &str, theme| render_mermaid(&format!("{head}\n{flow}"), false, theme).unwrap();
+        assert!(!render("", "flat").sketch);
+        assert!(render("", "hand").sketch);
+        assert!(!render("%%{init: {'look': 'classic'}}%%", "hand").sketch);
         for head in ["%%{init: {'look': 'handDrawn'}}%%", "---\nconfig:\n  look: handDrawn\n---"] {
-            for hand in [false, true] {
-                let d = render(head, hand);
+            for theme in ["flat", "hand", "default"] {
+                let d = render(head, theme);
                 assert!(d.sketch, "{head}");
                 // merman's own hand-drawn strokes stay out; the UI draws them.
-                assert_eq!(d.svg, render("", true).svg, "{head}");
+                assert_eq!(d.svg, render("", "hand").svg, "{head}");
             }
         }
     }
@@ -2151,10 +2169,30 @@ mod tests {
     fn flat_diagrams_are_black_and_white_in_both_modes() {
         let src = "flowchart TD\n  A-->B";
         for (dark, ink) in [(false, "#111111"), (true, "#e8e8e8")] {
-            let svg = render_mermaid(src, dark, false).unwrap().svg;
+            let svg = render_mermaid(src, dark, "flat").unwrap().svg;
             assert!(svg.contains(ink), "{ink}");
             assert!(!svg.to_ascii_lowercase().contains("#9370db"), "default theme purple");
         }
+    }
+
+    #[test]
+    fn the_default_theme_is_mermaids_own_in_both_modes() {
+        let default = |src: &str, dark| render_mermaid(src, dark, "default").unwrap();
+        // Types that default to Mermaid's newer look, and one that does not.
+        for src in ["flowchart TD\n  A-->B", "sequenceDiagram\n  A->>B: Hi", "classDiagram\n  A <|-- B", "pie\n  \"a\" : 1"] {
+            let (light, dark) = (default(src, false), default(src, true));
+            assert!(!light.sketch && light.card.as_deref() == Some("white"), "{src}");
+            assert!(light.svg == dark.svg && light.card == dark.card, "{src}");
+            let asked = render_mermaid(&format!("%%{{init: {{'theme': 'default', 'look': 'classic'}}}}%%\n{src}"), false, "flat");
+            let svg = light.svg.to_ascii_lowercase();
+            assert!(svg.contains("trebuchet ms"), "{src}");
+            assert!(asked.unwrap().svg.to_ascii_lowercase().contains("#9370db") == svg.contains("#9370db"), "{src}");
+        }
+        let flow = default("flowchart TD\n  A-->B", false).svg.to_ascii_lowercase();
+        assert!(flow.contains("#9370db") && flow.contains("#ececff"), "{flow}");
+        // A diagram that asks for the flat look still gets it.
+        let flat = default("%%{init: {'look': 'classic'}}%%\nflowchart TD\n  A-->B", false);
+        assert!(flat.card.is_none() && flat.svg.contains("#111111"));
     }
 
     /// A diagram of each family merman draws, with markup wherever a label goes.
@@ -2210,9 +2248,9 @@ mod tests {
         ];
         for family in merman::diagram_family_selectors() {
             let sample = labelled(family.logical_family_kind).replace('§', markup);
-            for (head, hand) in heads.iter().flat_map(|h| [(h, false), (h, true)]) {
+            for (head, theme) in heads.iter().flat_map(|h| [(h, "flat"), (h, "hand"), (h, "default")]) {
                 let src = format!("{head}{sample}");
-                let svg = match render_mermaid(&src, false, hand) {
+                let svg = match render_mermaid(&src, false, theme) {
                     Ok(d) => d.svg,
                     Err(e) => panic!("{src}\n{e}"),
                 };
@@ -2235,13 +2273,13 @@ mod tests {
 
     #[test]
     fn replaced_labels_keep_their_text() {
-        let render = |src: &str| labels(&render_mermaid(src, false, false).unwrap().svg);
+        let render = |src: &str| labels(&render_mermaid(src, false, "flat").unwrap().svg);
         let kanban = "kanban\n  todo[To do]\n    t1[\"A long task title that must wrap onto more than one line\"]@{ ticket: \"T-1\", assigned: \"sam\" }\n    t2[\"<b>Bold</b> a<br>b &amp; c #60;d#62;\"]";
         assert_eq!(
             render(kanban),
             ["To do", "A long task title|that must wrap onto|more than one line", "T-1", "sam", "Bold a|b &amp; c &lt;d&gt;"]
         );
-        let svg = render_mermaid(kanban, false, false).unwrap().svg;
+        let svg = render_mermaid(kanban, false, "flat").unwrap().svg;
         for (text, anchor) in [("To do", "middle"), ("A long task title", "start"), ("T-1", "start"), ("sam", "end")] {
             let before = &svg[..svg.find(&format!(">{text}</tspan>")).unwrap()];
             assert!(before.rsplit_once("<text").unwrap().1.contains(&format!("text-anchor=\"{anchor}\"")), "{text}");
@@ -2250,7 +2288,7 @@ mod tests {
         assert_eq!(render(labelled("venn").replace('§', "Some text").as_str()), ["Some text"]);
         assert_eq!(render("eventmodeling\ntf 01 ui CartUI"), ["CartUI"]);
         // Journey labels wrap, and merman's one-line copy of each is gone.
-        let journey = render_mermaid("journey\n  section Morning\n    Read the overnight messages: 5: Me", false, false).unwrap().svg;
+        let journey = render_mermaid("journey\n  section Morning\n    Read the overnight messages: 5: Me", false, "flat").unwrap().svg;
         assert_eq!(labels(&journey), ["Morning", "Read the overnight|messages"]);
         assert_eq!(journey.matches(">Morning<").count(), 1, "{journey}");
     }
@@ -2265,7 +2303,7 @@ mod tests {
             "kanban\n  todo[To do]\n    t1[\"Set color: white; then ship\"]",
             "venn-beta\n  set A\n    text t1[\"Use max-width: 1px here\"]\n  set B\n  union A,B",
         ] {
-            let svg = render_mermaid(src, false, false).unwrap().svg;
+            let svg = render_mermaid(src, false, "flat").unwrap().svg;
             assert!(!svg.contains("fill:white") && !svg.contains(r#"data-width="1""#), "{svg}");
         }
     }

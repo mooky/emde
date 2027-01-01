@@ -14,7 +14,7 @@ import { sketch, uniquifyIds } from './sketch.js';
 export const sourceMode = Facet.define({ combine: (v) => (v.length ? v[v.length - 1] : false) });
 export const refreshFx = StateEffect.define();
 // Mutable environment read by widgets at creation time.
-export const env = { docDir: '', dark: false, hand: false };
+export const env = { docDir: '', dark: false, diagrams: 'flat' };
 
 // Markup under the selection is revealed only once the user has clicked or typed,
 // so a freshly opened file doesn't show line 1's markers just because the caret starts there.
@@ -286,12 +286,12 @@ class TableWidget extends WidgetType {
 }
 
 const mermaidCache = new Map();
-const cacheKey = (src, dark, hand) => (dark ? 'd' : 'l') + (hand ? 'h' : 'f') + '\0' + src;
-async function renderMermaid(src, dark, hand) {
-  const key = cacheKey(src, dark, hand);
+const cacheKey = (src, dark, theme) => (dark ? 'd' : 'l') + theme + '\0' + src;
+async function renderMermaid(src, dark, theme) {
+  const key = cacheKey(src, dark, theme);
   const cached = mermaidCache.get(key);
   if (cached) return cached;
-  const r = await call('mermaid', { src, dark, hand });
+  const r = await call('mermaid', { src, dark, theme });
   if (mermaidCache.size > 200) mermaidCache.clear();
   mermaidCache.set(key, r);
   return r;
@@ -303,7 +303,7 @@ function drawDiagram(wrap, r, src, dark) {
   const svg = wrap.querySelector('svg');
   if (!svg) return null;
   uniquifyIds(svg);
-  // A diagram that names a theme keeps its colors, on that theme's background.
+  // A diagram that names a theme, or is in Mermaid's default one, keeps its colors on that theme's background.
   if (r.card) {
     wrap.classList.add('themed');
     wrap.style.backgroundColor = r.card;
@@ -318,8 +318,7 @@ let diagramFont;
 // `light` draws it for a white page whatever the app's theme, as export and printing do.
 export async function diagramFile(src, { light = false } = {}) {
   const dark = !light && env.dark;
-  const { hand } = env;
-  const r = await renderMermaid(src, dark, hand);
+  const r = await renderMermaid(src, dark, env.diagrams);
   if (!r.ok) throw new Error(r.error);
   let font = '';
   if (r.sketch) {
@@ -399,14 +398,14 @@ function mermaidSource(state, n) {
 }
 
 class MermaidWidget extends WidgetType {
-  constructor(src, dark, hand) {
+  constructor(src, dark, theme) {
     super();
     this.src = src;
     this.dark = dark;
-    this.hand = hand;
+    this.theme = theme;
   }
   eq(o) {
-    return o.src === this.src && o.dark === this.dark && o.hand === this.hand;
+    return o.src === this.src && o.dark === this.dark && o.theme === this.theme;
   }
   toDOM(view) {
     const wrap = el('div', 'cm-mmd');
@@ -427,11 +426,11 @@ class MermaidWidget extends WidgetType {
       }
       view.requestMeasure();
     };
-    const cached = mermaidCache.get(cacheKey(this.src, this.dark, this.hand));
+    const cached = mermaidCache.get(cacheKey(this.src, this.dark, this.theme));
     if (cached) show(cached);
     else {
       wrap.append(el('div', 'cm-mmd-wait', 'Rendering diagram…'));
-      renderMermaid(this.src, this.dark, this.hand).then(show);
+      renderMermaid(this.src, this.dark, this.theme).then(show);
     }
     wrap.addEventListener('mousedown', (e) => {
       e.preventDefault();
@@ -864,7 +863,7 @@ function buildBlocks(state) {
       const src = mermaidSource(state, n);
       if (src != null) {
         out.push(
-          Decoration.replace({ widget: new MermaidWidget(src, env.dark, env.hand), block: true }).range(n.from, n.to),
+          Decoration.replace({ widget: new MermaidWidget(src, env.dark, env.diagrams), block: true }).range(n.from, n.to),
         );
       }
     }
