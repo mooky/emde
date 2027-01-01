@@ -14,7 +14,7 @@ A small, fast Markdown editor for Windows with live preview. It is a single `emd
 - **Links and footnotes.** `Ctrl+Click` follows inline and reference links, `#heading` and `file.md#heading` links, and footnotes to their definition and back.
 - **Front matter.** A YAML block between `---` lines at the top of a file is highlighted and not read as Markdown.
 - **Math.** `$…$` and `$$…$$` are typeset with KaTeX, offline; a formula it cannot typeset shows its source. A dollar next to a letter or digit on the outside, or a space on the inside, is plain text, so `$5 and $10` stays as written. A formula on more than one line needs `$$` at the start of a line and at the end of one, with no blank line between. Commands that link or load something (`\href`, `\url`, `\includegraphics`, `\html…`), macro definitions (`\def`, `\newcommand` and the like) and formulas over 5000 characters, or ones that would draw something very large, are not typeset.
-- **Mermaid diagrams**, rendered natively in flat black and white, hand drawn, or in [theme colours](#diagram-themes).
+- **Mermaid diagrams**, rendered natively in flat black and white, hand drawn, in Mermaid's default theme, or in [theme colours](#diagram-themes).
 - **Export and print**, from the view menu in the status bar: the whole document, unsaved edits included, as HTML or PDF, or to the printer (`Ctrl+Shift+P`). It is always in the light style, whatever the theme, zoom or line width. The HTML file is one self-contained page that works offline and runs no scripts. Raw HTML appears as text; comments and front matter are left out. Links other than web, mail, heading and relative ones become plain text, and relative links are text in a PDF or printout too. Local images are embedded (up to 32 MB each and 96 MB of encoded data in all; SVG images as PNG), and remote images are left out.
 - **Tabs and one window.** Opening another file while emde is running adds a tab to the existing window.
 - **Sidebar** with a file tree, an article list with previews (sort by name or modified date) and a document outline.
@@ -32,7 +32,7 @@ A small, fast Markdown editor for Windows with live preview. It is a single `emd
 
 ### Diagram themes
 
-A diagram follows the app's light or dark theme and is drawn flat, in black and white. The view menu in the status bar can switch all diagrams to **Hand drawn**, and the choice is remembered. A single diagram can ask for that style with `look: handDrawn`, or for the flat one with `look: classic`.
+A diagram follows the app's light or dark theme and is drawn flat, in black and white. The view menu in the status bar can switch all diagrams to **Hand drawn** or **Default**, and the choice is remembered. **Default** is Mermaid's own `default` theme, with its colours, shapes and font, on white in both light and dark mode. A single diagram can ask for the hand-drawn style with `look: handDrawn`, or for the flat one with `look: classic`.
 
 To reuse a diagram elsewhere, point at it for **Copy PNG** and **Save SVG**, right-click it, or press `Ctrl+Shift+E` for the diagram the caret is in (else the first one on screen). The picture is the diagram as shown, in the current light or dark theme and on its background, at its own size whatever the zoom or line width. A saved SVG contains no scripts or links, and carries the hand-drawn font with it; other text uses the fonts of the computer that opens it. A copied PNG is at twice that size, up to 8192 pixels a side and 16 million in all.
 

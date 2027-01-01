@@ -9,7 +9,7 @@ import {
   IMG_RE, articleTitle, baseName, dirName, findRenamed, groupArticles, imageMarkdown, normPath, openCaret,
   restoreTabs, sessionData, movedPath, holdTurns, addRecent, dropRecent, readRecent, moveRecent, slowNotes, quickItems, filterQuick, locate, MAX_IMAGE, toBase64, tabScrollStep, tabMouseDown, closeFromStrip, tabCloser, inTurn, tabSettler, openDoc, unsaved, diskAction, holdBehind, BEHIND_DIALOG, searchRunner, searchNote, matchRange,
   LINE_WIDTHS, readLineWidth, readZoom, stepZoom, wheelZoom, zoomKey, pngSize,
-  MAX_EXPORT_IMAGES, exportTitle, isPrintKey, isQuickKey, isSearchKey, appCommand, HELP, FEATURES,
+  diagramTheme, MAX_EXPORT_IMAGES, exportTitle, isPrintKey, isQuickKey, isSearchKey, appCommand, HELP, FEATURES,
 } from './logic.js';
 import { call, onHost, send } from './host.js';
 import { findDefinition, findFootnote, findHeading, linkTarget, onLinkClick } from './links.js';
@@ -48,7 +48,6 @@ const S = {
 };
 const SIDE_MODES = ['files', 'articles', 'outline'];
 const THEMES = ['system', 'light', 'dark'];
-const DIAGRAM_THEMES = ['flat', 'hand'];
 const SIDE_MIN = 200;
 const SIDE_MAX = 480;
 let view;
@@ -803,7 +802,7 @@ function chooseTheme(theme) {
 
 function setDiagramTheme(diagrams) {
   S.diagrams = diagrams;
-  env.hand = diagrams === 'hand';
+  env.diagrams = diagrams;
   for (const b of $('theme').querySelectorAll('[data-diagrams]')) b.setAttribute('aria-checked', String(b.dataset.diagrams === diagrams));
   view.dispatch({ effects: refreshFx.of(null) });
 }
@@ -1929,8 +1928,8 @@ async function restoreSession() {
   S.sideMode = SIDE_MODES.includes(s.sideMode) ? s.sideMode : 'files';
   S.sort = s.sort === 'modified' ? 'modified' : 'name';
   S.theme = THEMES.includes(s.theme) ? s.theme : 'system';
-  S.diagrams = DIAGRAM_THEMES.includes(s.diagrams) ? s.diagrams : 'flat';
-  env.hand = S.diagrams === 'hand'; // before the tabs below build their diagrams
+  S.diagrams = diagramTheme(s.diagrams);
+  env.diagrams = S.diagrams; // before the tabs below build their diagrams
   S.zoom = readZoom(s.zoom);
   S.lineWidth = readLineWidth(s.lineWidth);
   prefs.spellcheck = s.spellcheck !== false;
